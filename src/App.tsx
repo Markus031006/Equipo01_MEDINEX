@@ -29,6 +29,8 @@ import {
   type BlockReason,
 } from './utils/dataStore'
 
+import { filterByStatus, hasActiveFilter, type StatusFilter } from './utils/appointmentFilters'
+
 type Role = 'Paciente' | 'Recepción' | 'Profesional' | 'Coordinación' | 'TI'
 type Screen = 'P-02' | 'P-03' | 'P-04' | 'P-05' | 'P-06' | 'P-07' | 'P-08' | 'P-09'
 type IconName =
@@ -1687,6 +1689,7 @@ function MyAppointments({
   const store = useStore()
   const [activeTab, setActiveTab] = useState<'upcoming' | 'history'>('upcoming')
   const [searchQuery, setSearchQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('todas')
   const [modal, setModal] = useState<'reschedule' | 'cancel' | null>(null)
   const [selectedAppt, setSelectedAppt] = useState<Appointment | null>(null)
   const [toast, setToast] = useState('')
@@ -1712,7 +1715,7 @@ function MyAppointments({
   }, [baseAppointments])
 
   const filteredAppts = useMemo(() => {
-    const list = activeTab === 'upcoming' ? upcomingAppts : historyAppts
+    const list = filterByStatus(activeTab === 'upcoming' ? upcomingAppts : historyAppts, statusFilter)
     const q = searchQuery.trim().toLowerCase()
     if (!q) {
       return [...list].sort((a, b) => `${a.date}T${a.start}`.localeCompare(`${b.date}T${b.start}`))
@@ -1726,7 +1729,7 @@ function MyAppointments({
           a.patientName.toLowerCase().includes(q)
       )
       .sort((a, b) => `${a.date}T${a.start}`.localeCompare(`${b.date}T${b.start}`))
-  }, [activeTab, upcomingAppts, historyAppts, searchQuery])
+  }, [activeTab, upcomingAppts, historyAppts, searchQuery, statusFilter])
 
   const availableRescheduleSlots = useMemo(() => {
     if (!selectedAppt) return []
@@ -1812,11 +1815,38 @@ function MyAppointments({
             onChange={(e) => setSearchQuery(e.target.value)}
           />
         </div>
+        <select
+          aria-label="Filtrar por estado"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+        >
+          <option value="todas">Todos los estados</option>
+          <option value="programada">Programada</option>
+          <option value="confirmada">Confirmada</option>
+          <option value="atendida">Atendida</option>
+          <option value="no presentada">No presentada</option>
+          <option value="cancelada">Cancelada</option>
+        </select>
       </div>
 
       {filteredAppts.length === 0 ? (
         <div className="card" style={{ padding: '2rem', textAlign: 'center' }}>
-          <p className="muted">Aún no hay citas registradas.</p>
+          {hasActiveFilter(searchQuery, statusFilter) ? (
+            <>
+              <p className="muted">No hay citas que coincidan con el filtro.</p>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setSearchQuery('')
+                  setStatusFilter('todas')
+                }}
+              >
+                Limpiar filtro
+              </Button>
+            </>
+          ) : (
+            <p className="muted">Aún no hay citas registradas.</p>
+          )}
         </div>
       ) : (
         <div className="appointment-list">
