@@ -1731,6 +1731,8 @@ function MyAppointments({
       .sort((a, b) => `${a.date}T${a.start}`.localeCompare(`${b.date}T${b.start}`))
   }, [activeTab, upcomingAppts, historyAppts, searchQuery, statusFilter])
 
+  const totalInTab = activeTab === 'upcoming' ? upcomingAppts.length : historyAppts.length
+
   const availableRescheduleSlots = useMemo(() => {
     if (!selectedAppt) return []
     return getSlotsForRange(
@@ -1828,6 +1830,12 @@ function MyAppointments({
           <option value="cancelada">Cancelada</option>
         </select>
       </div>
+
+      {totalInTab > 0 && (
+        <p className="muted" style={{ margin: '0.5rem 0' }}>
+          Mostrando {filteredAppts.length} de {totalInTab} {totalInTab === 1 ? 'cita' : 'citas'}
+        </p>
+      )}
 
       {filteredAppts.length === 0 ? (
         <div className="card" style={{ padding: '2rem', textAlign: 'center' }}>
