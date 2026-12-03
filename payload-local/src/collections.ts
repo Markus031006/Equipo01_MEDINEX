@@ -98,3 +98,35 @@ export const AuditLog: CollectionConfig = {
     { name: 'created_at', type: 'text' },
   ],
 }
+
+// RF-15: solicitudes de corrección o eliminación de datos personales.
+// La lectura es para usuarios autenticados; el frontend filtra: el Paciente
+// solo ve sus solicitudes y Coordinación/TI ven todas.
+export const DataRequests: CollectionConfig = {
+  slug: 'data-requests',
+  access: {
+    read: isAuthenticated,
+    create: isAuthenticated,
+    update: isAuthenticated,
+    delete: isAuthenticated,
+  },
+  fields: [
+    { name: 'requester_name', type: 'text', required: true },
+    { name: 'requester_username', type: 'text', required: true },
+    { name: 'requester_id', type: 'text' },
+    {
+      name: 'type',
+      type: 'select',
+      required: true,
+      options: ['corrección', 'eliminación'],
+    },
+    { name: 'detail', type: 'textarea', required: true },
+    {
+      name: 'status',
+      type: 'select',
+      required: true,
+      defaultValue: 'pendiente',
+      options: ['pendiente', 'en revisión', 'resuelta', 'rechazada'],
+    },
+  ],
+}

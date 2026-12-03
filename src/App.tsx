@@ -18,6 +18,8 @@ import {
   cancelAppointment,
   rescheduleAppointment,
   createBlock,
+  createDataRequest,
+  changeDataRequestStatus,
   getSlotsForRange,
   getWeekdaysInRange,
   WORKING_TIMES,
@@ -29,12 +31,21 @@ import {
   type AppointmentStatus,
   type BookingChannel,
   type BlockReason,
+  type DataRequest,
+  type DataRequestType,
+  type DataRequestStatus,
 } from './utils/dataStore'
+
+import {
+  validateDataRequestForm,
+  nextDataRequestStatuses,
+  type DataRequestFormErrors,
+} from './utils/dataRequests'
 
 import { filterByStatus, hasActiveFilter, type StatusFilter } from './utils/appointmentFilters'
 
 type Role = 'Paciente' | 'Recepción' | 'Profesional' | 'Coordinación' | 'TI'
-type Screen = 'P-02' | 'P-03' | 'P-04' | 'P-05' | 'P-06' | 'P-07' | 'P-08' | 'P-09'
+type Screen = 'P-02' | 'P-03' | 'P-04' | 'P-05' | 'P-06' | 'P-07' | 'P-08' | 'P-09' | 'P-10' | 'P-11'
 type IconName =
   | 'calendar'
   | 'clock'
@@ -65,6 +76,7 @@ const roleMenu: Record<Role, { id: Screen; label: string; icon: IconName }[]> = 
   Paciente: [
     { id: 'P-02', label: 'Reservar cita', icon: 'plus' },
     { id: 'P-06', label: 'Mis citas', icon: 'calendar' },
+    { id: 'P-10', label: 'Mis datos', icon: 'eye' },
   ],
   Recepción: [
     { id: 'P-03', label: 'Registrar cita', icon: 'plus' },
@@ -78,8 +90,12 @@ const roleMenu: Record<Role, { id: Screen; label: string; icon: IconName }[]> = 
     { id: 'P-07', label: 'Catálogos y políticas', icon: 'settings' },
     { id: 'P-08', label: 'Indicadores', icon: 'chart' },
     { id: 'P-09', label: 'Bitácora', icon: 'log' },
+    { id: 'P-11', label: 'Solicitudes de datos', icon: 'users' },
   ],
-  TI: [{ id: 'P-09', label: 'Bitácora', icon: 'log' }],
+  TI: [
+    { id: 'P-09', label: 'Bitácora', icon: 'log' },
+    { id: 'P-11', label: 'Solicitudes de datos', icon: 'users' },
+  ],
 }
 
 const screenTitles: Record<Screen, [string, string]> = {
@@ -91,6 +107,8 @@ const screenTitles: Record<Screen, [string, string]> = {
   'P-07': ['Catálogos y políticas', 'Administra la configuración del servicio.'],
   'P-08': ['Indicadores', 'Monitorea la operación de Bienestar Universitario.'],
   'P-09': ['Bitácora', 'Consulta la actividad administrativa del sistema.'],
+  'P-10': ['Mis datos', 'Solicita la corrección o eliminación de tus datos personales.'],
+  'P-11': ['Solicitudes de datos', 'Atiende las solicitudes de corrección o eliminación de datos personales.'],
 }
 
 function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
@@ -137,6 +155,17 @@ function Alert({ kind, children }: { kind: 'success' | 'error' | 'warning'; chil
 
 function Status({ children }: { children: string }) {
   return <span className={`status status-${children.replace(' ', '-')}`}>{children}</span>
+}
+
+// RF-15: clase CSS del estado de una solicitud de datos (sin acentos en la clase)
+function dataRequestStatusClass(status: DataRequestStatus): string {
+  const classes: Record<DataRequestStatus, string> = {
+    'pendiente': 'status-pendiente',
+    'en revisión': 'status-en-revision',
+    'resuelta': 'status-resuelta',
+    'rechazada': 'status-rechazada',
+  }
+  return classes[status]
 }
 
 function ConceptFooter() {
@@ -2346,6 +2375,268 @@ function Indicators() {
   )
 }
 
+// RF-15 (P-10): el Paciente solicita la corrección o la eliminación de sus
+// datos personales y consulta el estado de sus solicitudes.
+function MyDataRequests({ session }: { session: Session }) {
+  const store = useStore()
+  const [type, setType] = useState<DataRequestType>('corrección')
+  const [detail, setDetail] = useState('')
+  const [errors, setErrors] = useState<DataRequestFormErrors>({})
+  const [submitting, setSubmitting] = useState(false)
+  const [sent, setSent] = useState(false)
+  const [sendError, setSendError] = useState<string | null>(null)
+
+  const myRequests = useMemo(() => {
+    return store.dataRequests.filter((r) => r.requesterUsername === session.username)
+  }, [store.dataRequests, session.username])
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const errs = validateDataRequestForm({ type, detail })
+    setErrors(errs)
+    if (Object.keys(errs).length > 0) return
+
+    setSubmitting(true)
+    setSendError(null)
+    const res = await createDataRequest(
+      { type, detail },
+      { name: session.name, role: session.role, username: session.username, id: session.id ?? '' }
+    )
+    setSubmitting(false)
+
+    if (res.ok) {
+      setDetail('')
+      setSent(true)
+    } else {
+      setSendError(res.error)
+    }
+  }
+
+  return (
+    <>
+      <PageHeader screen="P-10" />
+
+      <section className="table-card" style={{ padding: '1.5rem', marginBottom: '1.5rem' }}>
+        <h3 style={{ marginTop: 0 }}>Nueva solicitud</h3>
+        <p className="muted">
+          Puedes pedir que se corrija un dato personal incorrecto o que se eliminen tus datos
+          personales. Coordinación o TI revisarán tu solicitud y te avisarán del resultado.
+        </p>
+
+        {sent && (
+          <Alert kind="success">
+            <strong>Solicitud enviada. Quedó registrada como pendiente.</strong>
+          </Alert>
+        )}
+        {sendError && (
+          <Alert kind="error">
+            <strong>{sendError}</strong>
+          </Alert>
+        )}
+
+        <form onSubmit={handleSubmit} style={{ display: 'grid', gap: '1rem', marginTop: '1rem' }}>
+          <Field label="Tipo de solicitud" error={errors.type}>
+            <select value={type} onChange={(e) => setType(e.target.value as DataRequestType)}>
+              <option value="corrección">Corrección de datos</option>
+              <option value="eliminación">Eliminación de datos</option>
+            </select>
+          </Field>
+          <Field
+            label="Detalle"
+            hint="Describe qué dato quieres corregir o eliminar y por qué."
+            error={errors.detail}
+          >
+            <textarea
+              value={detail}
+              onChange={(e) => setDetail(e.target.value)}
+              placeholder="Por ejemplo: mi nombre aparece mal escrito, debe decir…"
+              maxLength={500}
+            />
+          </Field>
+          <div>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Enviando…' : 'Enviar solicitud'}
+            </Button>
+          </div>
+        </form>
+      </section>
+
+      <section className="table-card">
+        <div className="table-toolbar">
+          <h3 style={{ margin: 0 }}>Mis solicitudes</h3>
+          <Button variant="secondary" onClick={() => refreshStoreData()}>
+            Actualizar
+          </Button>
+        </div>
+
+        {myRequests.length === 0 ? (
+          <div style={{ padding: '2rem', textAlign: 'center' }}>
+            <p className="muted">Aún no tienes solicitudes de datos personales.</p>
+          </div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Fecha</th>
+                <th scope="col">Tipo</th>
+                <th scope="col">Detalle</th>
+                <th scope="col">Estado</th>
+              </tr>
+            </thead>
+            <tbody>
+              {myRequests.map((r) => (
+                <tr key={r.id}>
+                  <td>{r.createdAt}</td>
+                  <td>{r.type === 'corrección' ? 'Corrección de datos' : 'Eliminación de datos'}</td>
+                  <td>{r.detail}</td>
+                  <td>
+                    <span className={`data-request-status ${dataRequestStatusClass(r.status)}`}>
+                      {r.status}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </>
+  )
+}
+
+// RF-15 (P-11): Coordinación y TI ven todas las solicitudes de corrección o
+// eliminación de datos personales y cambian su estado.
+function DataRequestsReview({ session }: { session: Session }) {
+  const store = useStore()
+  const [statusFilter, setStatusFilter] = useState<'todas' | DataRequestStatus>('todas')
+  const [search, setSearch] = useState('')
+  const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
+  const [actingId, setActingId] = useState<string | null>(null)
+
+  const filtered = useMemo(() => {
+    return store.dataRequests.filter((r) => {
+      const matchStatus = statusFilter === 'todas' || r.status === statusFilter
+      const q = search.toLowerCase()
+      const matchSearch =
+        !q ||
+        r.requesterName.toLowerCase().includes(q) ||
+        r.requesterUsername.toLowerCase().includes(q) ||
+        r.detail.toLowerCase().includes(q)
+      return matchStatus && matchSearch
+    })
+  }, [store.dataRequests, statusFilter, search])
+
+  const handleChangeStatus = async (request: DataRequest, next: DataRequestStatus) => {
+    setActingId(request.id)
+    setNotice(null)
+    const ok = await changeDataRequestStatus(
+      request,
+      next,
+      { name: session.name, role: session.role, username: session.username, id: session.id ?? '' }
+    )
+    setActingId(null)
+    setNotice(
+      ok
+        ? { kind: 'success', text: `La solicitud de ${request.requesterName} quedó ${next}.` }
+        : { kind: 'error', text: 'No se pudo cambiar el estado de la solicitud.' }
+    )
+  }
+
+  return (
+    <>
+      <PageHeader screen="P-11" />
+
+      {notice && (
+        <Alert kind={notice.kind}>
+          <strong>{notice.text}</strong>
+        </Alert>
+      )}
+
+      <section className="table-card">
+        <div className="table-toolbar audit-toolbar">
+          <div className="search-field">
+            <Icon name="search" size={18} />
+            <input
+              placeholder="Buscar solicitante o detalle"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'todas' | DataRequestStatus)}
+            aria-label="Filtrar por estado"
+          >
+            <option value="todas">Todos los estados</option>
+            <option value="pendiente">Pendiente</option>
+            <option value="en revisión">En revisión</option>
+            <option value="resuelta">Resuelta</option>
+            <option value="rechazada">Rechazada</option>
+          </select>
+          <Button variant="secondary" onClick={() => refreshStoreData()}>
+            Actualizar
+          </Button>
+        </div>
+
+        {filtered.length === 0 ? (
+          <div style={{ padding: '2rem', textAlign: 'center' }}>
+            <p className="muted">No hay solicitudes de datos personales.</p>
+          </div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Fecha</th>
+                <th scope="col">Solicitante</th>
+                <th scope="col">Tipo</th>
+                <th scope="col">Detalle</th>
+                <th scope="col">Estado</th>
+                <th scope="col">Acciones</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map((r) => (
+                <tr key={r.id}>
+                  <td>{r.createdAt}</td>
+                  <td>
+                    <strong>{r.requesterName}</strong>
+                    <br />
+                    <span className="muted">{r.requesterUsername}</span>
+                  </td>
+                  <td>{r.type === 'corrección' ? 'Corrección de datos' : 'Eliminación de datos'}</td>
+                  <td>{r.detail}</td>
+                  <td>
+                    <span className={`data-request-status ${dataRequestStatusClass(r.status)}`}>
+                      {r.status}
+                    </span>
+                  </td>
+                  <td>
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      {nextDataRequestStatuses(r.status).map((next) => (
+                        <Button
+                          key={next}
+                          variant={next === 'rechazada' ? 'danger' : 'secondary'}
+                          disabled={actingId === r.id}
+                          onClick={() => handleChangeStatus(r, next)}
+                        >
+                          {next === 'en revisión' ? 'En revisión' : next === 'resuelta' ? 'Resolver' : 'Rechazar'}
+                        </Button>
+                      ))}
+                      {nextDataRequestStatuses(r.status).length === 0 && (
+                        <span className="muted">Sin acciones</span>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </>
+  )
+}
+
 function AuditLog() {
   const store = useStore()
   const [search, setSearch] = useState('')
@@ -2503,6 +2794,8 @@ export default function App() {
     }
     if (screen === 'P-07') return <Catalogs />
     if (screen === 'P-08') return <Indicators />
+    if (screen === 'P-10') return <MyDataRequests session={session} />
+    if (screen === 'P-11') return <DataRequestsReview session={session} />
     return <AuditLog />
   }, [session, screen, takenSlotIds])
 

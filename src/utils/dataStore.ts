@@ -1,6 +1,13 @@
 import { useSyncExternalStore } from 'react'
 import { payloadFetch, type PayloadListResponse } from './payloadClient'
 import { usernameToEmail } from './authStore'
+import {
+  canChangeDataRequestStatus,
+  type DataRequestStatus,
+  type DataRequestType,
+} from './dataRequests'
+
+export type { DataRequestStatus, DataRequestType } from './dataRequests'
 
 export type AppointmentStatus =
   | 'programada'
@@ -51,6 +58,24 @@ export interface AuditEntry {
   result: 'Exitoso' | 'Rechazado'
 }
 
+// RF-15: solicitud de corrección o eliminación de datos personales
+export interface DataRequest {
+  id: string
+  docId?: string // ID interno de documento en Payload
+  requesterName: string
+  requesterUsername: string
+  requesterId?: string
+  type: DataRequestType
+  detail: string
+  status: DataRequestStatus
+  createdAt: string
+}
+
+export interface DataRequestInput {
+  type: DataRequestType
+  detail: string
+}
+
 export interface SlotInfo {
   id: string
   service: string
@@ -69,6 +94,7 @@ interface Store {
   appointments: Appointment[]
   blocks: ScheduleBlock[]
   audit: AuditEntry[]
+  dataRequests: DataRequest[]
   loading: boolean
   error: string | null
 }
@@ -76,6 +102,8 @@ interface Store {
 interface Actor {
   name: string
   role: string
+  username?: string // Usuario de la sesión (para identificar al solicitante, RF-15)
+  id?: string // Matrícula de la sesión
 }
 
 interface AppointmentInput {
@@ -134,6 +162,7 @@ let store: Store = {
   appointments: [],
   blocks: [],
   audit: [],
+  dataRequests: [],
   loading: false,
   error: null,
 }
@@ -223,6 +252,47 @@ function mapPayloadAudit(doc: any): AuditEntry {
   }
 }
 
+function mapPayloadDataRequest(doc: any): DataRequest {
+  return {
+    id: doc.id,
+    docId: doc.id,
+    requesterName: doc.requester_name || '',
+    requesterUsername: doc.requester_username || '',
+    requesterId: doc.requester_id || '',
+    type: (doc.type as DataRequestType) || 'corrección',
+    detail: doc.detail || '',
+    status: (doc.status as DataRequestStatus) || 'pendiente',
+    createdAt: formatDateTimeLabel(doc.createdAt),
+  }
+}
+
+// Formatea la marca de tiempo ISO que Payload guarda en createdAt
+function formatDateTimeLabel(iso: string | undefined): string {
+  if (!iso) return formatNow()
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return formatNow()
+  return new Intl.DateTimeFormat('es-MX', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date)
+}
+
+// RF-15: carga las solicitudes de datos. Es tolerante a que la colección aún
+// no exista en el backend: en ese caso deja la lista vacía sin romper la
+// carga de citas, bloqueos y bitácora.
+export async function refreshDataRequests(): Promise<void> {
+  try {
+    const res = await payloadFetch<PayloadListResponse<any>>('/data-requests?limit=200&sort=-createdAt')
+    emit({ dataRequests: res.docs.map(mapPayloadDataRequest) })
+  } catch {
+    emit({ dataRequests: [] })
+  }
+}
+
 export async function refreshStoreData(): Promise<void> {
   emit({ loading: true, error: null })
   try {
@@ -245,6 +315,9 @@ export async function refreshStoreData(): Promise<void> {
       error: err?.message || 'Error al sincronizar datos con Payload CMS.',
     })
   }
+  // RF-15: las solicitudes se cargan siempre, aunque la carga principal falle
+  // (por ejemplo, si la bitácora no responde), para no dejar sin datos a P-10/P-11
+  await refreshDataRequests()
 }
 
 async function logAuditRemote(
@@ -511,6 +584,66 @@ export async function createBlock(
     return { success: true }
   } catch {
     return { success: false, affectedAppointments: [] }
+  }
+}
+
+// RF-15: el Paciente envía una solicitud de corrección o eliminación de sus
+// datos personales. La solicitud nace en estado 'pendiente'.
+export async function createDataRequest(
+  input: DataRequestInput,
+  actor: Actor
+): Promise<{ ok: true; request: DataRequest } | { ok: false; error: string }> {
+  try {
+    const created = await payloadFetch<{ doc: any }>('/data-requests', {
+      method: 'POST',
+      body: JSON.stringify({
+        requester_name: actor.name,
+        requester_username: actor.username || actor.name,
+        requester_id: actor.id || '',
+        type: input.type,
+        detail: input.detail.trim(),
+        status: 'pendiente',
+      }),
+    })
+
+    const request = mapPayloadDataRequest(created.doc || created)
+    await logAuditRemote(actor, `Envió una solicitud de ${input.type} de datos personales`, request.id, 'Exitoso')
+    await refreshDataRequests()
+    return { ok: true, request }
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Error al enviar la solicitud al servidor.' }
+  }
+}
+
+// RF-15: Coordinación o TI atienden una solicitud. Solo se permiten las
+// transiciones pendiente -> en revisión -> resuelta / rechazada.
+export async function changeDataRequestStatus(
+  request: DataRequest,
+  status: DataRequestStatus,
+  actor: Actor
+): Promise<boolean> {
+  if (!canChangeDataRequestStatus(request.status, status)) {
+    await logAuditRemote(
+      actor,
+      `Intento de cambio de estado de solicitud de "${request.status}" a "${status}"`,
+      request.id,
+      'Rechazado'
+    )
+    await refreshDataRequests()
+    return false
+  }
+
+  try {
+    const targetId = request.docId || request.id
+    await payloadFetch(`/data-requests/${targetId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    })
+    await logAuditRemote(actor, `Cambió estado de solicitud de datos a ${status}`, request.id, 'Exitoso')
+    await refreshDataRequests()
+    return true
+  } catch {
+    return false
   }
 }
 
