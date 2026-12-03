@@ -8,6 +8,7 @@ import {
   clearSession,
   getRememberedUser,
   setRememberedUser,
+  usernameToEmail,
 } from './utils/authStore'
 
 import {
@@ -18,23 +19,56 @@ import {
   cancelAppointment,
   rescheduleAppointment,
   createBlock,
+  createDataRequest,
+  changeDataRequestStatus,
+  createCatalogItem,
+  updateCatalogItem,
+  setCatalogItemStatus,
   getSlotsForRange,
   getWeekdaysInRange,
   WORKING_TIMES,
   professionalNames,
   formatDateLabel,
   seedDemoDataInPayload,
+  seedCatalogItemsInPayload,
   type Appointment,
   type SlotInfo,
   type AppointmentStatus,
   type BookingChannel,
   type BlockReason,
+  type DataRequest,
+  type DataRequestType,
+  type DataRequestStatus,
 } from './utils/dataStore'
+
+import {
+  validateDataRequestForm,
+  nextDataRequestStatuses,
+  type DataRequestFormErrors,
+} from './utils/dataRequests'
 
 import { filterByStatus, hasActiveFilter, type StatusFilter } from './utils/appointmentFilters'
 
+import {
+  CATALOG_FIELD_LABELS,
+  CATALOG_TYPE_SINGULAR,
+  countProfessionalsForService,
+  filterCatalogItems,
+  toggleCatalogStatus,
+  validateCatalogForm,
+  type CatalogItem,
+  type CatalogType,
+} from './utils/catalogs'
+
+import {
+  loadSavedNotificationEmail,
+  resolveBookingNotificationEmail,
+  resolveNotificationEmail,
+  saveNotificationEmail,
+} from './utils/notificationEmail'
+
 type Role = 'Paciente' | 'Recepción' | 'Profesional' | 'Coordinación' | 'TI'
-type Screen = 'P-02' | 'P-03' | 'P-04' | 'P-05' | 'P-06' | 'P-07' | 'P-08' | 'P-09'
+type Screen = 'P-02' | 'P-03' | 'P-04' | 'P-05' | 'P-06' | 'P-07' | 'P-08' | 'P-09' | 'P-10' | 'P-11'
 type IconName =
   | 'calendar'
   | 'clock'
@@ -65,6 +99,7 @@ const roleMenu: Record<Role, { id: Screen; label: string; icon: IconName }[]> = 
   Paciente: [
     { id: 'P-02', label: 'Reservar cita', icon: 'plus' },
     { id: 'P-06', label: 'Mis citas', icon: 'calendar' },
+    { id: 'P-10', label: 'Mis datos', icon: 'eye' },
   ],
   Recepción: [
     { id: 'P-03', label: 'Registrar cita', icon: 'plus' },
@@ -78,8 +113,12 @@ const roleMenu: Record<Role, { id: Screen; label: string; icon: IconName }[]> = 
     { id: 'P-07', label: 'Catálogos y políticas', icon: 'settings' },
     { id: 'P-08', label: 'Indicadores', icon: 'chart' },
     { id: 'P-09', label: 'Bitácora', icon: 'log' },
+    { id: 'P-11', label: 'Solicitudes de datos', icon: 'users' },
   ],
-  TI: [{ id: 'P-09', label: 'Bitácora', icon: 'log' }],
+  TI: [
+    { id: 'P-09', label: 'Bitácora', icon: 'log' },
+    { id: 'P-11', label: 'Solicitudes de datos', icon: 'users' },
+  ],
 }
 
 const screenTitles: Record<Screen, [string, string]> = {
@@ -91,6 +130,8 @@ const screenTitles: Record<Screen, [string, string]> = {
   'P-07': ['Catálogos y políticas', 'Administra la configuración del servicio.'],
   'P-08': ['Indicadores', 'Monitorea la operación de Bienestar Universitario.'],
   'P-09': ['Bitácora', 'Consulta la actividad administrativa del sistema.'],
+  'P-10': ['Mis datos', 'Solicita la corrección o eliminación de tus datos personales.'],
+  'P-11': ['Solicitudes de datos', 'Atiende las solicitudes de corrección o eliminación de datos personales.'],
 }
 
 function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
@@ -137,6 +178,17 @@ function Alert({ kind, children }: { kind: 'success' | 'error' | 'warning'; chil
 
 function Status({ children }: { children: string }) {
   return <span className={`status status-${children.replace(' ', '-')}`}>{children}</span>
+}
+
+// RF-15: clase CSS del estado de una solicitud de datos (sin acentos en la clase)
+function dataRequestStatusClass(status: DataRequestStatus): string {
+  const classes: Record<DataRequestStatus, string> = {
+    'pendiente': 'status-pendiente',
+    'en revisión': 'status-en-revision',
+    'resuelta': 'status-resuelta',
+    'rechazada': 'status-rechazada',
+  }
+  return classes[status]
 }
 
 function ConceptFooter() {
@@ -605,6 +657,13 @@ function Reserve({
   const [createdAppointmentId, setCreatedAppointmentId] = useState<string | null>(null)
   const [notificationWarning, setNotificationWarning] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  // Correo para la notificación: prellenado con el último usado (localStorage)
+  // o con el correo registrado; editable. Se pide una sola vez por reserva.
+  const registeredEmail = usernameToEmail(session.username)
+  const [notificationEmail, setNotificationEmail] = useState(() =>
+    resolveNotificationEmail(loadSavedNotificationEmail(), registeredEmail)
+  )
+  const [notificationEmailError, setNotificationEmailError] = useState('')
 
   const alertRef = useRef<HTMLDivElement | null>(null)
 
@@ -698,13 +757,26 @@ function Reserve({
 
   const handleConfirmBooking = async () => {
     if (!selectedSlot) return
+    // Correo de la notificación: si se dejó vacío usa el registrado; si es
+    // inválido no se confirma y se muestra el error junto al campo.
+    const { email: emailToUse, error: emailError } = resolveBookingNotificationEmail(
+      notificationEmail,
+      registeredEmail
+    )
+    if (emailError) {
+      setNotificationEmailError(emailError)
+      return
+    }
     setSubmitting(true)
     setErrorMsg(null)
+    // Se guarda el correo usado para prellenarlo la próxima vez.
+    saveNotificationEmail(emailToUse)
 
     const res = await createAppointment(
       {
         patientName: patient.name,
         patientId: patient.id,
+        contact: emailToUse,
         channel: 'Autoservicio',
         service: selectedSlot.service,
         professional: selectedSlot.professional,
@@ -743,7 +815,7 @@ function Reserve({
           </Alert>
         ) : (
           <Alert kind="success">
-            <span>Se envió una notificación de confirmación.</span>
+            <span>Se envió una notificación de confirmación a tu correo. Si no la ves, revisa tu carpeta de spam.</span>
           </Alert>
         )}
 
@@ -898,6 +970,18 @@ function Reserve({
                   <div><dt>Nombre</dt><dd>{patient.name}</dd></div>
                   <div><dt>Matrícula</dt><dd>{patient.id}</dd></div>
                 </dl>
+                <Field
+                  label="Correo para la notificación"
+                  hint="Te mandaremos la confirmación a este correo. Si no la ves, revisa tu carpeta de spam."
+                  error={notificationEmailError}
+                >
+                  <input
+                    type="email"
+                    value={notificationEmail}
+                    onChange={(e) => { setNotificationEmail(e.target.value); setNotificationEmailError('') }}
+                    placeholder={registeredEmail}
+                  />
+                </Field>
                 <p className="admin-data-notice">Solo se registran datos administrativos mínimos.</p>
                 <Button disabled={submitting} onClick={handleConfirmBooking}>
                   {submitting ? 'Guardando...' : 'Confirmar reserva'}
@@ -1066,6 +1150,7 @@ function Register({
         <Alert kind="success">
           <strong>Cita registrada en estado "programada". Folio {createdAppointmentId}.</strong>
           <span>La cita quedó agendada correctamente para {fullName}.</span>
+          <span>Se envió una notificación de confirmación al correo del paciente. Si no la ve, que revise su carpeta de spam.</span>
         </Alert>
         <div className="card p03-success-card">
           <h2>Detalles del registro</h2>
@@ -1115,7 +1200,11 @@ function Register({
                 <option value="Trabajador">Trabajador</option>
               </select>
             </Field>
-            <Field label="Teléfono o correo de contacto" error={errors.contact}>
+            <Field
+              label="Teléfono o correo de contacto"
+              hint="La confirmación llegará a este correo. Si el paciente no la ve, que revise su carpeta de spam."
+              error={errors.contact}
+            >
               <input
                 value={contact}
                 onChange={(e) => { setContact(e.target.value); setErrors((prev) => ({ ...prev, contact: '' })) }}
@@ -2050,49 +2139,98 @@ function Modal({ title, close, children }: { title: string; close: () => void; c
   )
 }
 
-function Catalogs() {
-  const [tab, setTab] = useState<'Servicios' | 'Profesionales' | 'Consultorios' | 'Políticas de agenda'>('Servicios')
+function Catalogs({ session }: { session: Session }) {
+  type CatalogTab = 'Servicios' | 'Profesionales' | 'Consultorios' | 'Políticas de agenda'
+  const tabType: Record<CatalogTab, CatalogType> = {
+    Servicios: 'servicio',
+    Profesionales: 'profesional',
+    Consultorios: 'consultorio',
+    'Políticas de agenda': 'política',
+  }
+
+  const store = useStore()
+  const [tab, setTab] = useState<CatalogTab>('Servicios')
   const [search, setSearch] = useState('')
+  const [modal, setModal] = useState<'create' | CatalogItem | null>(null)
+  const [formName, setFormName] = useState('')
+  const [formDetail1, setFormDetail1] = useState('')
+  const [formDetail2, setFormDetail2] = useState('')
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({})
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [seeding, setSeeding] = useState(false)
+  const [toast, setToast] = useState('')
 
-  const servicesData = [
-    ['Consulta general', '30 min', 'Presencial', '1', 'Activo'],
-    ['Nutrición', '30 min', 'Presencial / remota', '1', 'Activo'],
-    ['Psicología preventiva', '30 min', 'Presencial', '1', 'Activo'],
-    ['Orientación', '30 min', 'Presencial / remota', '1', 'Activo'],
-  ]
+  const type = tabType[tab]
+  const formType: CatalogType = modal && modal !== 'create' ? modal.type : type
+  const labels = CATALOG_FIELD_LABELS[formType]
+  const rows = filterCatalogItems(store.catalogItems, type, search)
+  const actor = { name: session.name, role: session.role }
 
-  const professionalsData = [
-    ['Dra. Laura Mendoza', 'Consulta general', 'Consultorio 2', 'Activo'],
-    ['Dr. Carlos Ibarra', 'Nutrición', 'Consultorio 3', 'Activo'],
-    ['Lic. Sofía Herrera', 'Psicología preventiva', 'Consultorio 4', 'Activo'],
-    ['Mtro. Diego Ramírez', 'Orientación', 'Consultorio 1', 'Activo'],
-  ]
+  const openCreate = () => {
+    setFormName('')
+    setFormDetail1('')
+    setFormDetail2('')
+    setFormErrors({})
+    setSaveError(null)
+    setModal('create')
+  }
 
-  const roomsData = [
-    ['Consultorio 1', 'Orientación', 'Mtro. Diego Ramírez'],
-    ['Consultorio 2', 'Consulta general', 'Dra. Laura Mendoza'],
-    ['Consultorio 3', 'Nutrición', 'Dr. Carlos Ibarra'],
-    ['Consultorio 4', 'Psicología preventiva', 'Lic. Sofía Herrera'],
-  ]
+  const openEdit = (item: CatalogItem) => {
+    setFormName(item.name)
+    setFormDetail1(item.detail1)
+    setFormDetail2(item.detail2)
+    setFormErrors({})
+    setSaveError(null)
+    setModal(item)
+  }
 
-  const policiesData = [
-    ['Duración de franja', '30 minutos por cita para todos los servicios.'],
-    ['Horario de atención', 'Lunes a viernes de 09:00 a 14:00 (cualquier fecha hábil futura y semana demo).'],
-    ['Cancelaciones y reprogramaciones', 'Permitidas únicamente desde estados "programada" o "confirmada".'],
-    ['Gestión de bloqueos', 'Los bloqueos retiran la disponibilidad pero no cancelan citas existentes automáticamente.'],
-    ['Restricción de franjas', 'Las franjas ocupadas o bloqueadas no se ofrecen a nuevas solicitudes.'],
-  ]
+  const handleSave = async () => {
+    const input = { type: formType, name: formName, detail1: formDetail1, detail2: formDetail2 }
+    const errors = validateCatalogForm(input)
+    setFormErrors(errors)
+    if (Object.keys(errors).length > 0) return
+    setSaving(true)
+    setSaveError(null)
+    const ok =
+      modal === 'create'
+        ? await createCatalogItem(input, actor)
+        : await updateCatalogItem((modal as CatalogItem).docId || '', input, actor)
+    setSaving(false)
+    if (!ok) {
+      setSaveError('No se pudo guardar el elemento. Inténtalo de nuevo.')
+      return
+    }
+    setToast(modal === 'create' ? 'Elemento agregado al catálogo.' : 'Elemento actualizado.')
+    setModal(null)
+  }
 
-  const filterText = search.trim().toLowerCase()
+  const handleToggle = async (item: CatalogItem) => {
+    if (!item.docId) return
+    const next = toggleCatalogStatus(item.status)
+    const ok = await setCatalogItemStatus(item.docId, item, next, actor)
+    if (ok) {
+      setToast(next === 'activo' ? 'Elemento activado.' : 'Elemento desactivado.')
+    }
+  }
+
+  const handleSeed = async () => {
+    setSeeding(true)
+    await seedCatalogItemsInPayload()
+    await refreshStoreData()
+    setSeeding(false)
+    setToast('Catálogos iniciales cargados.')
+  }
 
   return (
     <>
       <PageHeader screen="P-07" />
-      <div className="catalog-read-only-note">
-        <Alert kind="warning">
-          <span>Prototipo: catálogos institucionales de solo lectura.</span>
+
+      {toast && (
+        <Alert kind="success">
+          <span>{toast}</span>
         </Alert>
-      </div>
+      )}
 
       <div className="admin-tabs">
         {(['Servicios', 'Profesionales', 'Consultorios', 'Políticas de agenda'] as const).map((t) => (
@@ -2117,107 +2255,222 @@ function Catalogs() {
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
+          <Button icon="plus" onClick={openCreate}>
+            Agregar {CATALOG_TYPE_SINGULAR[type]}
+          </Button>
         </div>
 
-        {tab === 'Servicios' && (
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Servicio</th>
-                <th scope="col">Duración</th>
-                <th scope="col">Modalidad</th>
-                <th scope="col">Profesionales</th>
-                <th scope="col">Estado</th>
-              </tr>
-            </thead>
-            <tbody>
-              {servicesData
-                .filter((r) => r.some((c) => c.toLowerCase().includes(filterText)))
-                .map((r) => (
-                  <tr key={r[0]}>
-                    <td><strong>{r[0]}</strong></td>
-                    <td>{r[1]}</td>
-                    <td>{r[2]}</td>
-                    <td>{r[3]}</td>
-                    <td><span className="active-chip">{r[4]}</span></td>
+        {rows.length === 0 ? (
+          <div className="empty-state">
+            <p>
+              {store.catalogItems.length === 0
+                ? 'Aún no hay elementos en los catálogos.'
+                : `No hay ${CATALOG_TYPE_SINGULAR[type]}s que coincidan con la búsqueda.`}
+            </p>
+            {store.catalogItems.length === 0 && (
+              <Button variant="secondary" disabled={seeding} onClick={handleSeed}>
+                {seeding ? 'Cargando...' : 'Cargar catálogos iniciales'}
+              </Button>
+            )}
+          </div>
+        ) : (
+          <>
+            {tab === 'Servicios' && (
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Servicio</th>
+                    <th scope="col">Duración</th>
+                    <th scope="col">Modalidad</th>
+                    <th scope="col">Profesionales</th>
+                    <th scope="col">Estado</th>
+                    <th scope="col">Acciones</th>
                   </tr>
-                ))}
-            </tbody>
-          </table>
-        )}
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.docId || r.id}>
+                      <td><strong>{r.name}</strong></td>
+                      <td>{r.detail1}</td>
+                      <td>{r.detail2}</td>
+                      <td>{countProfessionalsForService(store.catalogItems, r.name)}</td>
+                      <td>
+                        {r.status === 'activo' ? (
+                          <span className="active-chip">Activo</span>
+                        ) : (
+                          <span className="inactive-chip">Inactivo</span>
+                        )}
+                      </td>
+                      <td>
+                        <div className="row-actions">
+                          <Button variant="secondary" onClick={() => openEdit(r)}>Editar</Button>
+                          <Button variant="secondary" onClick={() => handleToggle(r)}>
+                            {r.status === 'activo' ? 'Desactivar' : 'Activar'}
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
 
-        {tab === 'Profesionales' && (
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Nombre</th>
-                <th scope="col">Servicio</th>
-                <th scope="col">Consultorio</th>
-                <th scope="col">Estado</th>
-              </tr>
-            </thead>
-            <tbody>
-              {professionalsData
-                .filter((r) => r.some((c) => c.toLowerCase().includes(filterText)))
-                .map((r) => (
-                  <tr key={r[0]}>
-                    <td><strong>{r[0]}</strong></td>
-                    <td>{r[1]}</td>
-                    <td>{r[2]}</td>
-                    <td><span className="active-chip">{r[3]}</span></td>
+            {tab === 'Profesionales' && (
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Nombre</th>
+                    <th scope="col">Servicio</th>
+                    <th scope="col">Consultorio</th>
+                    <th scope="col">Estado</th>
+                    <th scope="col">Acciones</th>
                   </tr>
-                ))}
-            </tbody>
-          </table>
-        )}
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.docId || r.id}>
+                      <td><strong>{r.name}</strong></td>
+                      <td>{r.detail1}</td>
+                      <td>{r.detail2}</td>
+                      <td>
+                        {r.status === 'activo' ? (
+                          <span className="active-chip">Activo</span>
+                        ) : (
+                          <span className="inactive-chip">Inactivo</span>
+                        )}
+                      </td>
+                      <td>
+                        <div className="row-actions">
+                          <Button variant="secondary" onClick={() => openEdit(r)}>Editar</Button>
+                          <Button variant="secondary" onClick={() => handleToggle(r)}>
+                            {r.status === 'activo' ? 'Desactivar' : 'Activar'}
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
 
-        {tab === 'Consultorios' && (
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Consultorio</th>
-                <th scope="col">Servicio</th>
-                <th scope="col">Profesional asignado</th>
-              </tr>
-            </thead>
-            <tbody>
-              {roomsData
-                .filter((r) => r.some((c) => c.toLowerCase().includes(filterText)))
-                .map((r) => (
-                  <tr key={r[0]}>
-                    <td><strong>{r[0]}</strong></td>
-                    <td>{r[1]}</td>
-                    <td>{r[2]}</td>
+            {tab === 'Consultorios' && (
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Consultorio</th>
+                    <th scope="col">Servicio</th>
+                    <th scope="col">Profesional asignado</th>
+                    <th scope="col">Estado</th>
+                    <th scope="col">Acciones</th>
                   </tr>
-                ))}
-            </tbody>
-          </table>
-        )}
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.docId || r.id}>
+                      <td><strong>{r.name}</strong></td>
+                      <td>{r.detail1}</td>
+                      <td>{r.detail2}</td>
+                      <td>
+                        {r.status === 'activo' ? (
+                          <span className="active-chip">Activo</span>
+                        ) : (
+                          <span className="inactive-chip">Inactivo</span>
+                        )}
+                      </td>
+                      <td>
+                        <div className="row-actions">
+                          <Button variant="secondary" onClick={() => openEdit(r)}>Editar</Button>
+                          <Button variant="secondary" onClick={() => handleToggle(r)}>
+                            {r.status === 'activo' ? 'Desactivar' : 'Activar'}
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
 
-        {tab === 'Políticas de agenda' && (
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Política</th>
-                <th scope="col">Descripción</th>
-              </tr>
-            </thead>
-            <tbody>
-              {policiesData
-                .filter((r) => r.some((c) => c.toLowerCase().includes(filterText)))
-                .map((r) => (
-                  <tr key={r[0]}>
-                    <td><strong>{r[0]}</strong></td>
-                    <td>{r[1]}</td>
+            {tab === 'Políticas de agenda' && (
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Política</th>
+                    <th scope="col">Descripción</th>
+                    <th scope="col">Estado</th>
+                    <th scope="col">Acciones</th>
                   </tr>
-                ))}
-            </tbody>
-          </table>
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.docId || r.id}>
+                      <td><strong>{r.name}</strong></td>
+                      <td>{r.detail1}</td>
+                      <td>
+                        {r.status === 'activo' ? (
+                          <span className="active-chip">Activo</span>
+                        ) : (
+                          <span className="inactive-chip">Inactivo</span>
+                        )}
+                      </td>
+                      <td>
+                        <div className="row-actions">
+                          <Button variant="secondary" onClick={() => openEdit(r)}>Editar</Button>
+                          <Button variant="secondary" onClick={() => handleToggle(r)}>
+                            {r.status === 'activo' ? 'Desactivar' : 'Activar'}
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </>
         )}
       </section>
+
+      {modal && (
+        <Modal
+          title={modal === 'create' ? `Agregar ${CATALOG_TYPE_SINGULAR[formType]}` : `Editar ${CATALOG_TYPE_SINGULAR[formType]}`}
+          close={() => setModal(null)}
+        >
+          {saveError && (
+            <Alert kind="error">
+              <span>{saveError}</span>
+            </Alert>
+          )}
+          <Field label={labels.name} error={formErrors.name}>
+            <input value={formName} onChange={(e) => setFormName(e.target.value)} placeholder={labels.name} />
+          </Field>
+          <Field label={labels.detail1} error={formErrors.detail1}>
+            {formType === 'política' ? (
+              <textarea
+                value={formDetail1}
+                onChange={(e) => setFormDetail1(e.target.value)}
+                placeholder={labels.detail1}
+              />
+            ) : (
+              <input value={formDetail1} onChange={(e) => setFormDetail1(e.target.value)} placeholder={labels.detail1} />
+            )}
+          </Field>
+          {labels.detail2 && (
+            <Field label={labels.detail2} error={formErrors.detail2}>
+              <input value={formDetail2} onChange={(e) => setFormDetail2(e.target.value)} placeholder={labels.detail2} />
+            </Field>
+          )}
+          <div className="modal-actions">
+            <Button variant="secondary" onClick={() => setModal(null)}>Cancelar</Button>
+            <Button disabled={saving} onClick={handleSave}>
+              {saving ? 'Guardando...' : 'Guardar'}
+            </Button>
+          </div>
+        </Modal>
+      )}
     </>
   )
 }
+
 
 function Indicators() {
   const store = useStore()
@@ -2342,6 +2595,268 @@ function Indicators() {
           </div>
         </>
       )}
+    </>
+  )
+}
+
+// RF-15 (P-10): el Paciente solicita la corrección o la eliminación de sus
+// datos personales y consulta el estado de sus solicitudes.
+function MyDataRequests({ session }: { session: Session }) {
+  const store = useStore()
+  const [type, setType] = useState<DataRequestType>('corrección')
+  const [detail, setDetail] = useState('')
+  const [errors, setErrors] = useState<DataRequestFormErrors>({})
+  const [submitting, setSubmitting] = useState(false)
+  const [sent, setSent] = useState(false)
+  const [sendError, setSendError] = useState<string | null>(null)
+
+  const myRequests = useMemo(() => {
+    return store.dataRequests.filter((r) => r.requesterUsername === session.username)
+  }, [store.dataRequests, session.username])
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const errs = validateDataRequestForm({ type, detail })
+    setErrors(errs)
+    if (Object.keys(errs).length > 0) return
+
+    setSubmitting(true)
+    setSendError(null)
+    const res = await createDataRequest(
+      { type, detail },
+      { name: session.name, role: session.role, username: session.username, id: session.id ?? '' }
+    )
+    setSubmitting(false)
+
+    if (res.ok) {
+      setDetail('')
+      setSent(true)
+    } else {
+      setSendError(res.error)
+    }
+  }
+
+  return (
+    <>
+      <PageHeader screen="P-10" />
+
+      <section className="table-card" style={{ padding: '1.5rem', marginBottom: '1.5rem' }}>
+        <h3 style={{ marginTop: 0 }}>Nueva solicitud</h3>
+        <p className="muted">
+          Puedes pedir que se corrija un dato personal incorrecto o que se eliminen tus datos
+          personales. Coordinación o TI revisarán tu solicitud y te avisarán del resultado.
+        </p>
+
+        {sent && (
+          <Alert kind="success">
+            <strong>Solicitud enviada. Quedó registrada como pendiente.</strong>
+          </Alert>
+        )}
+        {sendError && (
+          <Alert kind="error">
+            <strong>{sendError}</strong>
+          </Alert>
+        )}
+
+        <form onSubmit={handleSubmit} style={{ display: 'grid', gap: '1rem', marginTop: '1rem' }}>
+          <Field label="Tipo de solicitud" error={errors.type}>
+            <select value={type} onChange={(e) => setType(e.target.value as DataRequestType)}>
+              <option value="corrección">Corrección de datos</option>
+              <option value="eliminación">Eliminación de datos</option>
+            </select>
+          </Field>
+          <Field
+            label="Detalle"
+            hint="Describe qué dato quieres corregir o eliminar y por qué."
+            error={errors.detail}
+          >
+            <textarea
+              value={detail}
+              onChange={(e) => setDetail(e.target.value)}
+              placeholder="Por ejemplo: mi nombre aparece mal escrito, debe decir…"
+              maxLength={500}
+            />
+          </Field>
+          <div>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Enviando…' : 'Enviar solicitud'}
+            </Button>
+          </div>
+        </form>
+      </section>
+
+      <section className="table-card">
+        <div className="table-toolbar">
+          <h3 style={{ margin: 0 }}>Mis solicitudes</h3>
+          <Button variant="secondary" onClick={() => refreshStoreData()}>
+            Actualizar
+          </Button>
+        </div>
+
+        {myRequests.length === 0 ? (
+          <div style={{ padding: '2rem', textAlign: 'center' }}>
+            <p className="muted">Aún no tienes solicitudes de datos personales.</p>
+          </div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Fecha</th>
+                <th scope="col">Tipo</th>
+                <th scope="col">Detalle</th>
+                <th scope="col">Estado</th>
+              </tr>
+            </thead>
+            <tbody>
+              {myRequests.map((r) => (
+                <tr key={r.id}>
+                  <td>{r.createdAt}</td>
+                  <td>{r.type === 'corrección' ? 'Corrección de datos' : 'Eliminación de datos'}</td>
+                  <td>{r.detail}</td>
+                  <td>
+                    <span className={`data-request-status ${dataRequestStatusClass(r.status)}`}>
+                      {r.status}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </>
+  )
+}
+
+// RF-15 (P-11): Coordinación y TI ven todas las solicitudes de corrección o
+// eliminación de datos personales y cambian su estado.
+function DataRequestsReview({ session }: { session: Session }) {
+  const store = useStore()
+  const [statusFilter, setStatusFilter] = useState<'todas' | DataRequestStatus>('todas')
+  const [search, setSearch] = useState('')
+  const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
+  const [actingId, setActingId] = useState<string | null>(null)
+
+  const filtered = useMemo(() => {
+    return store.dataRequests.filter((r) => {
+      const matchStatus = statusFilter === 'todas' || r.status === statusFilter
+      const q = search.toLowerCase()
+      const matchSearch =
+        !q ||
+        r.requesterName.toLowerCase().includes(q) ||
+        r.requesterUsername.toLowerCase().includes(q) ||
+        r.detail.toLowerCase().includes(q)
+      return matchStatus && matchSearch
+    })
+  }, [store.dataRequests, statusFilter, search])
+
+  const handleChangeStatus = async (request: DataRequest, next: DataRequestStatus) => {
+    setActingId(request.id)
+    setNotice(null)
+    const ok = await changeDataRequestStatus(
+      request,
+      next,
+      { name: session.name, role: session.role, username: session.username, id: session.id ?? '' }
+    )
+    setActingId(null)
+    setNotice(
+      ok
+        ? { kind: 'success', text: `La solicitud de ${request.requesterName} quedó ${next}.` }
+        : { kind: 'error', text: 'No se pudo cambiar el estado de la solicitud.' }
+    )
+  }
+
+  return (
+    <>
+      <PageHeader screen="P-11" />
+
+      {notice && (
+        <Alert kind={notice.kind}>
+          <strong>{notice.text}</strong>
+        </Alert>
+      )}
+
+      <section className="table-card">
+        <div className="table-toolbar audit-toolbar">
+          <div className="search-field">
+            <Icon name="search" size={18} />
+            <input
+              placeholder="Buscar solicitante o detalle"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'todas' | DataRequestStatus)}
+            aria-label="Filtrar por estado"
+          >
+            <option value="todas">Todos los estados</option>
+            <option value="pendiente">Pendiente</option>
+            <option value="en revisión">En revisión</option>
+            <option value="resuelta">Resuelta</option>
+            <option value="rechazada">Rechazada</option>
+          </select>
+          <Button variant="secondary" onClick={() => refreshStoreData()}>
+            Actualizar
+          </Button>
+        </div>
+
+        {filtered.length === 0 ? (
+          <div style={{ padding: '2rem', textAlign: 'center' }}>
+            <p className="muted">No hay solicitudes de datos personales.</p>
+          </div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Fecha</th>
+                <th scope="col">Solicitante</th>
+                <th scope="col">Tipo</th>
+                <th scope="col">Detalle</th>
+                <th scope="col">Estado</th>
+                <th scope="col">Acciones</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map((r) => (
+                <tr key={r.id}>
+                  <td>{r.createdAt}</td>
+                  <td>
+                    <strong>{r.requesterName}</strong>
+                    <br />
+                    <span className="muted">{r.requesterUsername}</span>
+                  </td>
+                  <td>{r.type === 'corrección' ? 'Corrección de datos' : 'Eliminación de datos'}</td>
+                  <td>{r.detail}</td>
+                  <td>
+                    <span className={`data-request-status ${dataRequestStatusClass(r.status)}`}>
+                      {r.status}
+                    </span>
+                  </td>
+                  <td>
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      {nextDataRequestStatuses(r.status).map((next) => (
+                        <Button
+                          key={next}
+                          variant={next === 'rechazada' ? 'danger' : 'secondary'}
+                          disabled={actingId === r.id}
+                          onClick={() => handleChangeStatus(r, next)}
+                        >
+                          {next === 'en revisión' ? 'En revisión' : next === 'resuelta' ? 'Resolver' : 'Rechazar'}
+                        </Button>
+                      ))}
+                      {nextDataRequestStatuses(r.status).length === 0 && (
+                        <span className="muted">Sin acciones</span>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
     </>
   )
 }
@@ -2501,8 +3016,10 @@ export default function App() {
     if (screen === 'P-06') {
       return <MyAppointments session={session} reception={role === 'Recepción'} setScreen={setScreen} />
     }
-    if (screen === 'P-07') return <Catalogs />
+    if (screen === 'P-07') return <Catalogs session={session} />
     if (screen === 'P-08') return <Indicators />
+    if (screen === 'P-10') return <MyDataRequests session={session} />
+    if (screen === 'P-11') return <DataRequestsReview session={session} />
     return <AuditLog />
   }, [session, screen, takenSlotIds])
 

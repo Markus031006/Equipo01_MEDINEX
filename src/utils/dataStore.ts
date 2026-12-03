@@ -1,6 +1,14 @@
 import { useSyncExternalStore } from 'react'
 import { payloadFetch, type PayloadListResponse } from './payloadClient'
 import { usernameToEmail } from './authStore'
+import {
+  canChangeDataRequestStatus,
+  type DataRequestStatus,
+  type DataRequestType,
+} from './dataRequests'
+
+export type { DataRequestStatus, DataRequestType } from './dataRequests'
+import type { CatalogItem, CatalogStatus, CatalogType } from './catalogs'
 
 export type AppointmentStatus =
   | 'programada'
@@ -51,6 +59,24 @@ export interface AuditEntry {
   result: 'Exitoso' | 'Rechazado'
 }
 
+// RF-15: solicitud de corrección o eliminación de datos personales
+export interface DataRequest {
+  id: string
+  docId?: string // ID interno de documento en Payload
+  requesterName: string
+  requesterUsername: string
+  requesterId?: string
+  type: DataRequestType
+  detail: string
+  status: DataRequestStatus
+  createdAt: string
+}
+
+export interface DataRequestInput {
+  type: DataRequestType
+  detail: string
+}
+
 export interface SlotInfo {
   id: string
   service: string
@@ -65,10 +91,19 @@ export interface SlotInfo {
   reasonDisabled?: string
 }
 
+export interface CatalogItemInput {
+  type: CatalogType
+  name: string
+  detail1: string
+  detail2: string
+}
+
 interface Store {
   appointments: Appointment[]
   blocks: ScheduleBlock[]
   audit: AuditEntry[]
+  dataRequests: DataRequest[]
+  catalogItems: CatalogItem[]
   loading: boolean
   error: string | null
 }
@@ -76,6 +111,8 @@ interface Store {
 interface Actor {
   name: string
   role: string
+  username?: string // Usuario de la sesión (para identificar al solicitante, RF-15)
+  id?: string // Matrícula de la sesión
 }
 
 interface AppointmentInput {
@@ -134,6 +171,8 @@ let store: Store = {
   appointments: [],
   blocks: [],
   audit: [],
+  dataRequests: [],
+  catalogItems: [],
   loading: false,
   error: null,
 }
@@ -223,19 +262,80 @@ function mapPayloadAudit(doc: any): AuditEntry {
   }
 }
 
+function mapPayloadDataRequest(doc: any): DataRequest {
+  return {
+    id: doc.id,
+    docId: doc.id,
+    requesterName: doc.requester_name || '',
+    requesterUsername: doc.requester_username || '',
+    requesterId: doc.requester_id || '',
+    type: (doc.type as DataRequestType) || 'corrección',
+    detail: doc.detail || '',
+    status: (doc.status as DataRequestStatus) || 'pendiente',
+    createdAt: formatDateTimeLabel(doc.createdAt),
+  }
+}
+
+// Formatea la marca de tiempo ISO que Payload guarda en createdAt
+function formatDateTimeLabel(iso: string | undefined): string {
+  if (!iso) return formatNow()
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return formatNow()
+  return new Intl.DateTimeFormat('es-MX', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date)
+}
+
+// RF-15: carga las solicitudes de datos. Es tolerante a que la colección aún
+// no exista en el backend: en ese caso deja la lista vacía sin romper la
+// carga de citas, bloqueos y bitácora.
+export async function refreshDataRequests(): Promise<void> {
+  try {
+    const res = await payloadFetch<PayloadListResponse<any>>('/data-requests?limit=200&sort=-createdAt')
+    emit({ dataRequests: res.docs.map(mapPayloadDataRequest) })
+  } catch {
+    emit({ dataRequests: [] })
+  }
+}
+
+function mapPayloadCatalogItem(doc: any): CatalogItem {
+  return {
+    id: doc.id,
+    docId: doc.id,
+    type: (doc.type as CatalogType) || 'servicio',
+    name: doc.name || '',
+    detail1: doc.detail1 || '',
+    detail2: doc.detail2 || '',
+    status: (doc.status as CatalogStatus) || 'activo',
+  }
+}
+
 export async function refreshStoreData(): Promise<void> {
   emit({ loading: true, error: null })
   try {
-    const [apptsRes, blocksRes, auditRes] = await Promise.all([
-      payloadFetch<PayloadListResponse<any>>('/appointments?limit=500&sort=-createdAt'),
-      payloadFetch<PayloadListResponse<any>>('/schedule-blocks?limit=200&sort=-createdAt'),
-      payloadFetch<PayloadListResponse<any>>('/audit-log?limit=300&sort=-createdAt'),
+    // Cada colección se carga de forma independiente: si una falla (por
+    // ejemplo, la bitácora), las demás siguen cargando y la app no se queda
+    // sin citas ni catálogos
+    const emptyList = { docs: [] } as unknown as PayloadListResponse<any>
+    const [apptsRes, blocksRes, auditRes, catalogRes] = await Promise.all([
+      payloadFetch<PayloadListResponse<any>>('/appointments?limit=500&sort=-createdAt').catch(() => emptyList),
+      payloadFetch<PayloadListResponse<any>>('/schedule-blocks?limit=200&sort=-createdAt').catch(() => emptyList),
+      payloadFetch<PayloadListResponse<any>>('/audit-log?limit=300&sort=-createdAt').catch(() => emptyList),
+      // Tolerante: si la colección de catálogos aún no existe en el backend,
+      // no debe romper la carga de citas, bloqueos ni bitácora
+      payloadFetch<PayloadListResponse<any>>('/catalog-items?limit=200&sort=type').catch(() => emptyList),
     ])
 
     emit({
       appointments: apptsRes.docs.map(mapPayloadAppointment),
       blocks: blocksRes.docs.map(mapPayloadBlock),
       audit: auditRes.docs.map(mapPayloadAudit),
+      catalogItems: catalogRes.docs.map(mapPayloadCatalogItem),
       loading: false,
       error: null,
     })
@@ -245,6 +345,9 @@ export async function refreshStoreData(): Promise<void> {
       error: err?.message || 'Error al sincronizar datos con Payload CMS.',
     })
   }
+  // RF-15: las solicitudes se cargan siempre, aunque la carga principal falle
+  // (por ejemplo, si la bitácora no responde), para no dejar sin datos a P-10/P-11
+  await refreshDataRequests()
 }
 
 async function logAuditRemote(
@@ -514,7 +617,147 @@ export async function createBlock(
   }
 }
 
+// RF-15: el Paciente envía una solicitud de corrección o eliminación de sus
+// datos personales. La solicitud nace en estado 'pendiente'.
+export async function createDataRequest(
+  input: DataRequestInput,
+  actor: Actor
+): Promise<{ ok: true; request: DataRequest } | { ok: false; error: string }> {
+  try {
+    const created = await payloadFetch<{ doc: any }>('/data-requests', {
+      method: 'POST',
+      body: JSON.stringify({
+        requester_name: actor.name,
+        requester_username: actor.username || actor.name,
+        requester_id: actor.id || '',
+        type: input.type,
+        detail: input.detail.trim(),
+        status: 'pendiente',
+      }),
+    })
+
+    const request = mapPayloadDataRequest(created.doc || created)
+    await logAuditRemote(actor, `Envió una solicitud de ${input.type} de datos personales`, request.id, 'Exitoso')
+    await refreshDataRequests()
+    return { ok: true, request }
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Error al enviar la solicitud al servidor.' }
+  }
+}
+
+// RF-15: Coordinación o TI atienden una solicitud. Solo se permiten las
+// transiciones pendiente -> en revisión -> resuelta / rechazada.
+export async function changeDataRequestStatus(
+  request: DataRequest,
+  status: DataRequestStatus,
+  actor: Actor
+): Promise<boolean> {
+  if (!canChangeDataRequestStatus(request.status, status)) {
+    await logAuditRemote(
+      actor,
+      `Intento de cambio de estado de solicitud de "${request.status}" a "${status}"`,
+      request.id,
+      'Rechazado'
+    )
+    await refreshDataRequests()
+    return false
+  }
+
+  try {
+    const targetId = request.docId || request.id
+    await payloadFetch(`/data-requests/${targetId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    })
+    await logAuditRemote(actor, `Cambió estado de solicitud de datos a ${status}`, request.id, 'Exitoso')
+    await refreshDataRequests()
+    return true
+  } catch {
+    return false
+  }
+}
+
+// ============================================================================
+// CATÁLOGOS (P-07) — crear, editar y activar/desactivar; sin borrado físico
+// ============================================================================
+export async function createCatalogItem(input: CatalogItemInput, actor: Actor): Promise<boolean> {
+  try {
+    const created = await payloadFetch<{ doc: any; id?: string }>('/catalog-items', {
+      method: 'POST',
+      body: JSON.stringify({
+        type: input.type,
+        name: input.name.trim(),
+        detail1: input.detail1.trim(),
+        detail2: input.detail2.trim(),
+        status: 'activo',
+      }),
+    })
+    const itemId = created?.doc?.id || created?.id || input.name
+    await logAuditRemote(actor, 'Agregó un elemento al catálogo', `${input.type} · ${input.name}`, 'Exitoso')
+    await refreshStoreData()
+    return true
+  } catch {
+    await logAuditRemote(actor, 'Intento de agregar un elemento al catálogo', `${input.type} · ${input.name}`, 'Rechazado')
+    return false
+  }
+}
+
+export async function updateCatalogItem(
+  docId: string,
+  input: CatalogItemInput,
+  actor: Actor
+): Promise<boolean> {
+  try {
+    await payloadFetch(`/catalog-items/${docId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        type: input.type,
+        name: input.name.trim(),
+        detail1: input.detail1.trim(),
+        detail2: input.detail2.trim(),
+      }),
+    })
+    await logAuditRemote(actor, 'Editó un elemento del catálogo', `${input.type} · ${input.name}`, 'Exitoso')
+    await refreshStoreData()
+    return true
+  } catch {
+    await logAuditRemote(actor, 'Intento de editar un elemento del catálogo', `${input.type} · ${input.name}`, 'Rechazado')
+    return false
+  }
+}
+
+export async function setCatalogItemStatus(
+  docId: string,
+  item: CatalogItem,
+  status: CatalogStatus,
+  actor: Actor
+): Promise<boolean> {
+  try {
+    await payloadFetch(`/catalog-items/${docId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    })
+    await logAuditRemote(
+      actor,
+      status === 'activo' ? 'Activó un elemento del catálogo' : 'Desactivó un elemento del catálogo',
+      `${item.type} · ${item.name}`,
+      'Exitoso'
+    )
+    await refreshStoreData()
+    return true
+  } catch {
+    return false
+  }
+}
+
 // Genera fechas hábiles (Lunes a Viernes) dentro de un rango dinámico [startDate, endDate]
+export function isWorkingDay(dateStr: string): boolean {
+  const [year, month, day] = dateStr.split('-').map(Number)
+  if (!year || !month || !day) return false
+  const dow = new Date(Date.UTC(year, month - 1, day)).getUTCDay()
+  return dow >= 1 && dow <= 5
+}
+
 export function getWeekdaysInRange(startDateStr: string, endDateStr: string): string[] {
   const result: string[] = []
   const [sy, sm, sd] = startDateStr.split('-').map(Number)
@@ -527,11 +770,10 @@ export function getWeekdaysInRange(startDateStr: string, endDateStr: string): st
   // Limitar a máximo 31 días por búsqueda para rendimiento óptimo
   let safetyCounter = 0
   while (current <= end && safetyCounter < 31) {
-    const dayOfWeek = current.getUTCDay() // 0 = Dom, 6 = Sáb
-    if (dayOfWeek >= 1 && dayOfWeek <= 5) {
-      const yyyy = current.getUTCFullYear()
-      const mm = String(current.getUTCMonth() + 1).padStart(2, '0')
-      const dd = String(current.getUTCDate()).padStart(2, '0')
+    const yyyy = current.getUTCFullYear()
+    const mm = String(current.getUTCMonth() + 1).padStart(2, '0')
+    const dd = String(current.getUTCDate()).padStart(2, '0')
+    if (isWorkingDay(`${yyyy}-${mm}-${dd}`)) {
       result.push(`${yyyy}-${mm}-${dd}`)
     }
     current.setUTCDate(current.getUTCDate() + 1)
@@ -634,6 +876,27 @@ const DEMO_USERS = [
   { username: 'mario.beltran', rawPass: 'ti2026c', name: 'Ing. Mario Beltrán', role: 'TI' },
 ]
 
+// Valores actuales de P-07, como siembra inicial de la colección CatalogItems
+const SEED_CATALOG_ITEMS: CatalogItemInput[] = [
+  { type: 'servicio', name: 'Consulta general', detail1: '30 min', detail2: 'Presencial' },
+  { type: 'servicio', name: 'Nutrición', detail1: '30 min', detail2: 'Presencial / remota' },
+  { type: 'servicio', name: 'Psicología preventiva', detail1: '30 min', detail2: 'Presencial' },
+  { type: 'servicio', name: 'Orientación', detail1: '30 min', detail2: 'Presencial / remota' },
+  { type: 'profesional', name: 'Dra. Laura Mendoza', detail1: 'Consulta general', detail2: 'Consultorio 2' },
+  { type: 'profesional', name: 'Dr. Carlos Ibarra', detail1: 'Nutrición', detail2: 'Consultorio 3' },
+  { type: 'profesional', name: 'Lic. Sofía Herrera', detail1: 'Psicología preventiva', detail2: 'Consultorio 4' },
+  { type: 'profesional', name: 'Mtro. Diego Ramírez', detail1: 'Orientación', detail2: 'Consultorio 1' },
+  { type: 'consultorio', name: 'Consultorio 1', detail1: 'Orientación', detail2: 'Mtro. Diego Ramírez' },
+  { type: 'consultorio', name: 'Consultorio 2', detail1: 'Consulta general', detail2: 'Dra. Laura Mendoza' },
+  { type: 'consultorio', name: 'Consultorio 3', detail1: 'Nutrición', detail2: 'Dr. Carlos Ibarra' },
+  { type: 'consultorio', name: 'Consultorio 4', detail1: 'Psicología preventiva', detail2: 'Lic. Sofía Herrera' },
+  { type: 'política', name: 'Duración de franja', detail1: '30 minutos por cita para todos los servicios.', detail2: '' },
+  { type: 'política', name: 'Horario de atención', detail1: 'Lunes a viernes de 09:00 a 14:00 (cualquier fecha hábil futura y semana demo).', detail2: '' },
+  { type: 'política', name: 'Cancelaciones y reprogramaciones', detail1: 'Permitidas únicamente desde estados "programada" o "confirmada".', detail2: '' },
+  { type: 'política', name: 'Gestión de bloqueos', detail1: 'Los bloqueos retiran la disponibilidad pero no cancelan citas existentes automáticamente.', detail2: '' },
+  { type: 'política', name: 'Restricción de franjas', detail1: 'Las franjas ocupadas o bloqueadas no se ofrecen a nuevas solicitudes.', detail2: '' },
+]
+
 export async function seedDemoDataInPayload(): Promise<string> {
   let createdUsers = 0
 
@@ -661,5 +924,41 @@ export async function seedDemoDataInPayload(): Promise<string> {
     }
   }
 
-  return `Siembra completada (${createdUsers} usuarios nuevos verificados).`
+  // 2. Sembrar los catálogos de P-07 de forma idempotente
+  const createdCatalogItems = await seedCatalogItemsInPayload()
+
+  return `Siembra completada (${createdUsers} usuarios nuevos verificados, ${createdCatalogItems} elementos de catálogo nuevos).`
+}
+
+export async function seedCatalogItemsInPayload(): Promise<number> {
+  let created = 0
+  let existing: CatalogItem[] = []
+  try {
+    const res = await payloadFetch<PayloadListResponse<any>>('/catalog-items?limit=200')
+    existing = res.docs.map(mapPayloadCatalogItem)
+  } catch {
+    // La colección aún no existe en el backend: no se puede sembrar
+    return 0
+  }
+
+  for (const item of SEED_CATALOG_ITEMS) {
+    const alreadyThere = existing.some((e) => e.type === item.type && e.name === item.name)
+    if (alreadyThere) continue
+    try {
+      await payloadFetch('/catalog-items', {
+        method: 'POST',
+        body: JSON.stringify({
+          type: item.type,
+          name: item.name,
+          detail1: item.detail1,
+          detail2: item.detail2,
+          status: 'activo',
+        }),
+      })
+      created++
+    } catch {
+      // Si uno falla, se sigue con los demás
+    }
+  }
+  return created
 }

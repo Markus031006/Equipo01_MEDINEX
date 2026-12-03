@@ -187,6 +187,13 @@ dd { margin: 0; text-align: right; font-weight: 600; }
 .status-no-presentada { color: #92400e; background: #fef3c7; }
 .status-cancelada { color: #991b1b; background: #fee2e2; }
 
+/* RF-15: estados de las solicitudes de datos personales */
+.data-request-status { display: inline-flex; align-items: center; padding: 4px 8px; border-radius: 999px; font-size: 14px; font-weight: 600; }
+.status-pendiente { color: #92400e; background: #fef3c7; }
+.status-en-revision { color: #1e40af; background: #dbeafe; }
+.status-resuelta { color: #166534; background: #dcfce7; }
+.status-rechazada { color: #991b1b; background: #fee2e2; }
+
 .narrow-grid { display: grid; grid-template-columns: minmax(600px,760px) 290px; gap: 22px; }
 .form-card > .field { margin-bottom: 18px; }
 .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
@@ -233,6 +240,11 @@ th { padding: 12px 18px; color: var(--muted); text-align: left; border-top: 1px 
 td { padding: 15px 18px; color: #475569; border-bottom: 1px solid var(--border); font-size: 14px; }
 td strong { color: #0f172a; }
 .active-chip, .result-ok, .result-fail { display: inline-flex; padding: 4px 8px; color: var(--success); border-radius: 999px; background: #dcfce7; font-size: 14px; font-weight: 600; }
+.inactive-chip { display: inline-flex; padding: 4px 8px; color: var(--muted); border-radius: 999px; background: #e5e7eb; font-size: 14px; font-weight: 600; }
+.row-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.row-actions .btn { padding: 6px 10px; font-size: 13px; }
+.empty-state { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 24px; }
+.empty-state p { margin: 0; color: var(--muted); }
 .result-fail { color: var(--error); background: #fee2e2; }
 .more { color: #64748b; border: 0; background: transparent; font-weight: 700; letter-spacing: 2px; }
 .table-footer, .pagination { padding: 15px 18px; color: var(--muted); font-size: 14px; }
@@ -388,10 +400,6 @@ button, .btn, .sidebar nav button, .logout, .slot-grid button,
 button[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed !important;
-}
-
-.catalog-read-only-note {
-  margin-bottom: 16px;
 }
 
 .weekly-bar-container {

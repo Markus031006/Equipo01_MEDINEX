@@ -1,6 +1,39 @@
 import type { CollectionConfig } from 'payload'
+import { appointmentAfterChange } from './appointmentNotifications'
 
 const isAuthenticated = ({ req: { user } }: any) => Boolean(user)
+
+// Coordinación y TI administran los catálogos (P-07); el resto solo los lee
+const isCatalogAdmin = ({ req: { user } }: any) =>
+  Boolean(user) && (user.role === 'Coordinación' || user.role === 'TI')
+
+export const CatalogItems: CollectionConfig = {
+  slug: 'catalog-items',
+  access: {
+    read: isAuthenticated,
+    create: isCatalogAdmin,
+    update: isCatalogAdmin,
+    delete: () => false, // No se borra físicamente: se desactiva (estado inactivo)
+  },
+  fields: [
+    {
+      name: 'type',
+      type: 'select',
+      required: true,
+      options: ['servicio', 'profesional', 'consultorio', 'política'],
+    },
+    { name: 'name', type: 'text', required: true },
+    { name: 'detail1', type: 'text' },
+    { name: 'detail2', type: 'text' },
+    {
+      name: 'status',
+      type: 'select',
+      required: true,
+      defaultValue: 'activo',
+      options: ['activo', 'inactivo'],
+    },
+  ],
+}
 
 export const Users: CollectionConfig = {
   slug: 'users',
@@ -32,6 +65,11 @@ export const Appointments: CollectionConfig = {
     create: isAuthenticated,
     update: isAuthenticated,
     delete: isAuthenticated,
+  },
+  // RF-10: avisa por correo al paciente cuando la cita se crea, se confirma,
+  // se reprograma o se cancela. El hook solo observa; no cambia reglas.
+  hooks: {
+    afterChange: [appointmentAfterChange],
   },
   fields: [
     { name: 'folio', type: 'text', required: true, unique: true },
@@ -96,5 +134,37 @@ export const AuditLog: CollectionConfig = {
     { name: 'target', type: 'text' },
     { name: 'result', type: 'select', options: ['Exitoso', 'Rechazado'] },
     { name: 'created_at', type: 'text' },
+  ],
+}
+
+// RF-15: solicitudes de corrección o eliminación de datos personales.
+// La lectura es para usuarios autenticados; el frontend filtra: el Paciente
+// solo ve sus solicitudes y Coordinación/TI ven todas.
+export const DataRequests: CollectionConfig = {
+  slug: 'data-requests',
+  access: {
+    read: isAuthenticated,
+    create: isAuthenticated,
+    update: isAuthenticated,
+    delete: isAuthenticated,
+  },
+  fields: [
+    { name: 'requester_name', type: 'text', required: true },
+    { name: 'requester_username', type: 'text', required: true },
+    { name: 'requester_id', type: 'text' },
+    {
+      name: 'type',
+      type: 'select',
+      required: true,
+      options: ['corrección', 'eliminación'],
+    },
+    { name: 'detail', type: 'textarea', required: true },
+    {
+      name: 'status',
+      type: 'select',
+      required: true,
+      defaultValue: 'pendiente',
+      options: ['pendiente', 'en revisión', 'resuelta', 'rechazada'],
+    },
   ],
 }
