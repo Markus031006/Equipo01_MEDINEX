@@ -8,6 +8,7 @@ import {
   clearSession,
   getRememberedUser,
   setRememberedUser,
+  usernameToEmail,
 } from './utils/authStore'
 
 import {
@@ -32,6 +33,13 @@ import {
 } from './utils/dataStore'
 
 import { filterByStatus, hasActiveFilter, type StatusFilter } from './utils/appointmentFilters'
+
+import {
+  loadSavedNotificationEmail,
+  resolveBookingNotificationEmail,
+  resolveNotificationEmail,
+  saveNotificationEmail,
+} from './utils/notificationEmail'
 
 type Role = 'Paciente' | 'Recepción' | 'Profesional' | 'Coordinación' | 'TI'
 type Screen = 'P-02' | 'P-03' | 'P-04' | 'P-05' | 'P-06' | 'P-07' | 'P-08' | 'P-09'
@@ -605,6 +613,13 @@ function Reserve({
   const [createdAppointmentId, setCreatedAppointmentId] = useState<string | null>(null)
   const [notificationWarning, setNotificationWarning] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  // Correo para la notificación: prellenado con el último usado (localStorage)
+  // o con el correo registrado; editable. Se pide una sola vez por reserva.
+  const registeredEmail = usernameToEmail(session.username)
+  const [notificationEmail, setNotificationEmail] = useState(() =>
+    resolveNotificationEmail(loadSavedNotificationEmail(), registeredEmail)
+  )
+  const [notificationEmailError, setNotificationEmailError] = useState('')
 
   const alertRef = useRef<HTMLDivElement | null>(null)
 
@@ -698,13 +713,26 @@ function Reserve({
 
   const handleConfirmBooking = async () => {
     if (!selectedSlot) return
+    // Correo de la notificación: si se dejó vacío usa el registrado; si es
+    // inválido no se confirma y se muestra el error junto al campo.
+    const { email: emailToUse, error: emailError } = resolveBookingNotificationEmail(
+      notificationEmail,
+      registeredEmail
+    )
+    if (emailError) {
+      setNotificationEmailError(emailError)
+      return
+    }
     setSubmitting(true)
     setErrorMsg(null)
+    // Se guarda el correo usado para prellenarlo la próxima vez.
+    saveNotificationEmail(emailToUse)
 
     const res = await createAppointment(
       {
         patientName: patient.name,
         patientId: patient.id,
+        contact: emailToUse,
         channel: 'Autoservicio',
         service: selectedSlot.service,
         professional: selectedSlot.professional,
@@ -898,6 +926,18 @@ function Reserve({
                   <div><dt>Nombre</dt><dd>{patient.name}</dd></div>
                   <div><dt>Matrícula</dt><dd>{patient.id}</dd></div>
                 </dl>
+                <Field
+                  label="Correo para la notificación"
+                  hint="Te mandaremos la confirmación a este correo. Si no la ves, revisa tu carpeta de spam."
+                  error={notificationEmailError}
+                >
+                  <input
+                    type="email"
+                    value={notificationEmail}
+                    onChange={(e) => { setNotificationEmail(e.target.value); setNotificationEmailError('') }}
+                    placeholder={registeredEmail}
+                  />
+                </Field>
                 <p className="admin-data-notice">Solo se registran datos administrativos mínimos.</p>
                 <Button disabled={submitting} onClick={handleConfirmBooking}>
                   {submitting ? 'Guardando...' : 'Confirmar reserva'}
@@ -1116,7 +1156,11 @@ function Register({
                 <option value="Trabajador">Trabajador</option>
               </select>
             </Field>
-            <Field label="Teléfono o correo de contacto" error={errors.contact}>
+            <Field
+              label="Teléfono o correo de contacto"
+              hint="La confirmación llegará a este correo. Si el paciente no la ve, que revise su carpeta de spam."
+              error={errors.contact}
+            >
               <input
                 value={contact}
                 onChange={(e) => { setContact(e.target.value); setErrors((prev) => ({ ...prev, contact: '' })) }}
