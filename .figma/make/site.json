@@ -1,0 +1,10 @@
+{
+  "description": "Manage administrative appointments for university wellness services with a user-friendly interface tailored for patients, receptionists, and professionals.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

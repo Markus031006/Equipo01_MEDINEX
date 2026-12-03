@@ -117,7 +117,7 @@ export const roomsByService: Record<string, string> = {
 }
 
 // Franjas de 30 min de 09:00 a 14:00 (último bloque inicia 13:30 y termina 14:00)
-const WORKING_TIMES = [
+export const WORKING_TIMES = [
   '09:00',
   '09:30',
   '10:00',
