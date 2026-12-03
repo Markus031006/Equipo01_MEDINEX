@@ -253,7 +253,7 @@ function mapPayloadBlock(doc: any): ScheduleBlock {
 function mapPayloadAudit(doc: any): AuditEntry {
   return {
     id: doc.id,
-    timestamp: doc.created_at || formatNow(),
+    timestamp: formatDateTimeLabel(doc.createdAt),
     userName: doc.actor || 'Sistema',
     role: doc.actor_role || 'Sistema',
     action: doc.action || '',
@@ -365,7 +365,6 @@ async function logAuditRemote(
         action,
         target,
         result,
-        created_at: formatNow(),
       }),
     })
   } catch {

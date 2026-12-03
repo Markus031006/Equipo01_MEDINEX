@@ -133,7 +133,6 @@ export const AuditLog: CollectionConfig = {
     { name: 'action', type: 'text', required: true },
     { name: 'target', type: 'text' },
     { name: 'result', type: 'select', options: ['Exitoso', 'Rechazado'] },
-    { name: 'created_at', type: 'text' },
   ],
 }
 
