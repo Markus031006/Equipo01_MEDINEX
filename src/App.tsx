@@ -743,7 +743,7 @@ function Reserve({
           </Alert>
         ) : (
           <Alert kind="success">
-            <span>Se envió una notificación de confirmación.</span>
+            <span>Se envió una notificación de confirmación a tu correo. Si no la ves, revisa tu carpeta de spam.</span>
           </Alert>
         )}
 
@@ -1066,6 +1066,7 @@ function Register({
         <Alert kind="success">
           <strong>Cita registrada en estado "programada". Folio {createdAppointmentId}.</strong>
           <span>La cita quedó agendada correctamente para {fullName}.</span>
+          <span>Se envió una notificación de confirmación al correo del paciente. Si no la ve, que revise su carpeta de spam.</span>
         </Alert>
         <div className="card p03-success-card">
           <h2>Detalles del registro</h2>
