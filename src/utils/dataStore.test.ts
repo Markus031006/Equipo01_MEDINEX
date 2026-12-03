@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { formatDateLabel, getWeekdaysInRange } from './dataStore'
+import { formatDateLabel, getWeekdaysInRange, isWorkingDay } from './dataStore'
 
 describe('formatDateLabel', () => {
   it('CP-05 aceptación: formatea una fecha YYYY-MM-DD en español (día, mes corto, año)', () => {
@@ -33,5 +33,22 @@ describe('getWeekdaysInRange', () => {
 
   it('CP-06 negativo: devuelve lista vacía con fechas inválidas', () => {
     expect(getWeekdaysInRange('no-fecha', '2026-12-04')).toEqual([])
+  })
+})
+
+describe('isWorkingDay', () => {
+  it('CP-07 aceptación: lunes a viernes son días hábiles', () => {
+    expect(isWorkingDay('2026-11-30')).toBe(true)
+    expect(isWorkingDay('2026-12-04')).toBe(true)
+  })
+
+  it('CP-07 negativo: sábado y domingo no son días hábiles', () => {
+    expect(isWorkingDay('2026-12-05')).toBe(false)
+    expect(isWorkingDay('2026-12-06')).toBe(false)
+  })
+
+  it('CP-07 negativo: una fecha inválida no es día hábil', () => {
+    expect(isWorkingDay('no-fecha')).toBe(false)
+    expect(isWorkingDay('')).toBe(false)
   })
 })

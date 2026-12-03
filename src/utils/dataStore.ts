@@ -515,6 +515,13 @@ export async function createBlock(
 }
 
 // Genera fechas hábiles (Lunes a Viernes) dentro de un rango dinámico [startDate, endDate]
+export function isWorkingDay(dateStr: string): boolean {
+  const [year, month, day] = dateStr.split('-').map(Number)
+  if (!year || !month || !day) return false
+  const dow = new Date(Date.UTC(year, month - 1, day)).getUTCDay()
+  return dow >= 1 && dow <= 5
+}
+
 export function getWeekdaysInRange(startDateStr: string, endDateStr: string): string[] {
   const result: string[] = []
   const [sy, sm, sd] = startDateStr.split('-').map(Number)
@@ -527,11 +534,10 @@ export function getWeekdaysInRange(startDateStr: string, endDateStr: string): st
   // Limitar a máximo 31 días por búsqueda para rendimiento óptimo
   let safetyCounter = 0
   while (current <= end && safetyCounter < 31) {
-    const dayOfWeek = current.getUTCDay() // 0 = Dom, 6 = Sáb
-    if (dayOfWeek >= 1 && dayOfWeek <= 5) {
-      const yyyy = current.getUTCFullYear()
-      const mm = String(current.getUTCMonth() + 1).padStart(2, '0')
-      const dd = String(current.getUTCDate()).padStart(2, '0')
+    const yyyy = current.getUTCFullYear()
+    const mm = String(current.getUTCMonth() + 1).padStart(2, '0')
+    const dd = String(current.getUTCDate()).padStart(2, '0')
+    if (isWorkingDay(`${yyyy}-${mm}-${dd}`)) {
       result.push(`${yyyy}-${mm}-${dd}`)
     }
     current.setUTCDate(current.getUTCDate() + 1)
