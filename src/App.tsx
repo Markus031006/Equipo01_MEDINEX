@@ -18,12 +18,16 @@ import {
   cancelAppointment,
   rescheduleAppointment,
   createBlock,
+  createCatalogItem,
+  updateCatalogItem,
+  setCatalogItemStatus,
   getSlotsForRange,
   getWeekdaysInRange,
   WORKING_TIMES,
   professionalNames,
   formatDateLabel,
   seedDemoDataInPayload,
+  seedCatalogItemsInPayload,
   type Appointment,
   type SlotInfo,
   type AppointmentStatus,
@@ -32,6 +36,17 @@ import {
 } from './utils/dataStore'
 
 import { filterByStatus, hasActiveFilter, type StatusFilter } from './utils/appointmentFilters'
+
+import {
+  CATALOG_FIELD_LABELS,
+  CATALOG_TYPE_SINGULAR,
+  countProfessionalsForService,
+  filterCatalogItems,
+  toggleCatalogStatus,
+  validateCatalogForm,
+  type CatalogItem,
+  type CatalogType,
+} from './utils/catalogs'
 
 type Role = 'Paciente' | 'Recepción' | 'Profesional' | 'Coordinación' | 'TI'
 type Screen = 'P-02' | 'P-03' | 'P-04' | 'P-05' | 'P-06' | 'P-07' | 'P-08' | 'P-09'
@@ -2050,49 +2065,98 @@ function Modal({ title, close, children }: { title: string; close: () => void; c
   )
 }
 
-function Catalogs() {
-  const [tab, setTab] = useState<'Servicios' | 'Profesionales' | 'Consultorios' | 'Políticas de agenda'>('Servicios')
+function Catalogs({ session }: { session: Session }) {
+  type CatalogTab = 'Servicios' | 'Profesionales' | 'Consultorios' | 'Políticas de agenda'
+  const tabType: Record<CatalogTab, CatalogType> = {
+    Servicios: 'servicio',
+    Profesionales: 'profesional',
+    Consultorios: 'consultorio',
+    'Políticas de agenda': 'política',
+  }
+
+  const store = useStore()
+  const [tab, setTab] = useState<CatalogTab>('Servicios')
   const [search, setSearch] = useState('')
+  const [modal, setModal] = useState<'create' | CatalogItem | null>(null)
+  const [formName, setFormName] = useState('')
+  const [formDetail1, setFormDetail1] = useState('')
+  const [formDetail2, setFormDetail2] = useState('')
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({})
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [seeding, setSeeding] = useState(false)
+  const [toast, setToast] = useState('')
 
-  const servicesData = [
-    ['Consulta general', '30 min', 'Presencial', '1', 'Activo'],
-    ['Nutrición', '30 min', 'Presencial / remota', '1', 'Activo'],
-    ['Psicología preventiva', '30 min', 'Presencial', '1', 'Activo'],
-    ['Orientación', '30 min', 'Presencial / remota', '1', 'Activo'],
-  ]
+  const type = tabType[tab]
+  const formType: CatalogType = modal && modal !== 'create' ? modal.type : type
+  const labels = CATALOG_FIELD_LABELS[formType]
+  const rows = filterCatalogItems(store.catalogItems, type, search)
+  const actor = { name: session.name, role: session.role }
 
-  const professionalsData = [
-    ['Dra. Laura Mendoza', 'Consulta general', 'Consultorio 2', 'Activo'],
-    ['Dr. Carlos Ibarra', 'Nutrición', 'Consultorio 3', 'Activo'],
-    ['Lic. Sofía Herrera', 'Psicología preventiva', 'Consultorio 4', 'Activo'],
-    ['Mtro. Diego Ramírez', 'Orientación', 'Consultorio 1', 'Activo'],
-  ]
+  const openCreate = () => {
+    setFormName('')
+    setFormDetail1('')
+    setFormDetail2('')
+    setFormErrors({})
+    setSaveError(null)
+    setModal('create')
+  }
 
-  const roomsData = [
-    ['Consultorio 1', 'Orientación', 'Mtro. Diego Ramírez'],
-    ['Consultorio 2', 'Consulta general', 'Dra. Laura Mendoza'],
-    ['Consultorio 3', 'Nutrición', 'Dr. Carlos Ibarra'],
-    ['Consultorio 4', 'Psicología preventiva', 'Lic. Sofía Herrera'],
-  ]
+  const openEdit = (item: CatalogItem) => {
+    setFormName(item.name)
+    setFormDetail1(item.detail1)
+    setFormDetail2(item.detail2)
+    setFormErrors({})
+    setSaveError(null)
+    setModal(item)
+  }
 
-  const policiesData = [
-    ['Duración de franja', '30 minutos por cita para todos los servicios.'],
-    ['Horario de atención', 'Lunes a viernes de 09:00 a 14:00 (cualquier fecha hábil futura y semana demo).'],
-    ['Cancelaciones y reprogramaciones', 'Permitidas únicamente desde estados "programada" o "confirmada".'],
-    ['Gestión de bloqueos', 'Los bloqueos retiran la disponibilidad pero no cancelan citas existentes automáticamente.'],
-    ['Restricción de franjas', 'Las franjas ocupadas o bloqueadas no se ofrecen a nuevas solicitudes.'],
-  ]
+  const handleSave = async () => {
+    const input = { type: formType, name: formName, detail1: formDetail1, detail2: formDetail2 }
+    const errors = validateCatalogForm(input)
+    setFormErrors(errors)
+    if (Object.keys(errors).length > 0) return
+    setSaving(true)
+    setSaveError(null)
+    const ok =
+      modal === 'create'
+        ? await createCatalogItem(input, actor)
+        : await updateCatalogItem((modal as CatalogItem).docId || '', input, actor)
+    setSaving(false)
+    if (!ok) {
+      setSaveError('No se pudo guardar el elemento. Inténtalo de nuevo.')
+      return
+    }
+    setToast(modal === 'create' ? 'Elemento agregado al catálogo.' : 'Elemento actualizado.')
+    setModal(null)
+  }
 
-  const filterText = search.trim().toLowerCase()
+  const handleToggle = async (item: CatalogItem) => {
+    if (!item.docId) return
+    const next = toggleCatalogStatus(item.status)
+    const ok = await setCatalogItemStatus(item.docId, item, next, actor)
+    if (ok) {
+      setToast(next === 'activo' ? 'Elemento activado.' : 'Elemento desactivado.')
+    }
+  }
+
+  const handleSeed = async () => {
+    setSeeding(true)
+    await seedCatalogItemsInPayload()
+    await refreshStoreData()
+    setSeeding(false)
+    setToast('Catálogos iniciales cargados.')
+  }
 
   return (
     <>
       <PageHeader screen="P-07" />
-      <div className="catalog-read-only-note">
-        <Alert kind="warning">
-          <span>Prototipo: catálogos institucionales de solo lectura.</span>
+
+      {toast && (
+        <Alert kind="success">
+          <span>{toast}</span>
         </Alert>
-      </div>
+      )}
 
       <div className="admin-tabs">
         {(['Servicios', 'Profesionales', 'Consultorios', 'Políticas de agenda'] as const).map((t) => (
@@ -2117,107 +2181,222 @@ function Catalogs() {
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
+          <Button icon="plus" onClick={openCreate}>
+            Agregar {CATALOG_TYPE_SINGULAR[type]}
+          </Button>
         </div>
 
-        {tab === 'Servicios' && (
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Servicio</th>
-                <th scope="col">Duración</th>
-                <th scope="col">Modalidad</th>
-                <th scope="col">Profesionales</th>
-                <th scope="col">Estado</th>
-              </tr>
-            </thead>
-            <tbody>
-              {servicesData
-                .filter((r) => r.some((c) => c.toLowerCase().includes(filterText)))
-                .map((r) => (
-                  <tr key={r[0]}>
-                    <td><strong>{r[0]}</strong></td>
-                    <td>{r[1]}</td>
-                    <td>{r[2]}</td>
-                    <td>{r[3]}</td>
-                    <td><span className="active-chip">{r[4]}</span></td>
+        {rows.length === 0 ? (
+          <div className="empty-state">
+            <p>
+              {store.catalogItems.length === 0
+                ? 'Aún no hay elementos en los catálogos.'
+                : `No hay ${CATALOG_TYPE_SINGULAR[type]}s que coincidan con la búsqueda.`}
+            </p>
+            {store.catalogItems.length === 0 && (
+              <Button variant="secondary" disabled={seeding} onClick={handleSeed}>
+                {seeding ? 'Cargando...' : 'Cargar catálogos iniciales'}
+              </Button>
+            )}
+          </div>
+        ) : (
+          <>
+            {tab === 'Servicios' && (
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Servicio</th>
+                    <th scope="col">Duración</th>
+                    <th scope="col">Modalidad</th>
+                    <th scope="col">Profesionales</th>
+                    <th scope="col">Estado</th>
+                    <th scope="col">Acciones</th>
                   </tr>
-                ))}
-            </tbody>
-          </table>
-        )}
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.docId || r.id}>
+                      <td><strong>{r.name}</strong></td>
+                      <td>{r.detail1}</td>
+                      <td>{r.detail2}</td>
+                      <td>{countProfessionalsForService(store.catalogItems, r.name)}</td>
+                      <td>
+                        {r.status === 'activo' ? (
+                          <span className="active-chip">Activo</span>
+                        ) : (
+                          <span className="inactive-chip">Inactivo</span>
+                        )}
+                      </td>
+                      <td>
+                        <div className="row-actions">
+                          <Button variant="secondary" onClick={() => openEdit(r)}>Editar</Button>
+                          <Button variant="secondary" onClick={() => handleToggle(r)}>
+                            {r.status === 'activo' ? 'Desactivar' : 'Activar'}
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
 
-        {tab === 'Profesionales' && (
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Nombre</th>
-                <th scope="col">Servicio</th>
-                <th scope="col">Consultorio</th>
-                <th scope="col">Estado</th>
-              </tr>
-            </thead>
-            <tbody>
-              {professionalsData
-                .filter((r) => r.some((c) => c.toLowerCase().includes(filterText)))
-                .map((r) => (
-                  <tr key={r[0]}>
-                    <td><strong>{r[0]}</strong></td>
-                    <td>{r[1]}</td>
-                    <td>{r[2]}</td>
-                    <td><span className="active-chip">{r[3]}</span></td>
+            {tab === 'Profesionales' && (
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Nombre</th>
+                    <th scope="col">Servicio</th>
+                    <th scope="col">Consultorio</th>
+                    <th scope="col">Estado</th>
+                    <th scope="col">Acciones</th>
                   </tr>
-                ))}
-            </tbody>
-          </table>
-        )}
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.docId || r.id}>
+                      <td><strong>{r.name}</strong></td>
+                      <td>{r.detail1}</td>
+                      <td>{r.detail2}</td>
+                      <td>
+                        {r.status === 'activo' ? (
+                          <span className="active-chip">Activo</span>
+                        ) : (
+                          <span className="inactive-chip">Inactivo</span>
+                        )}
+                      </td>
+                      <td>
+                        <div className="row-actions">
+                          <Button variant="secondary" onClick={() => openEdit(r)}>Editar</Button>
+                          <Button variant="secondary" onClick={() => handleToggle(r)}>
+                            {r.status === 'activo' ? 'Desactivar' : 'Activar'}
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
 
-        {tab === 'Consultorios' && (
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Consultorio</th>
-                <th scope="col">Servicio</th>
-                <th scope="col">Profesional asignado</th>
-              </tr>
-            </thead>
-            <tbody>
-              {roomsData
-                .filter((r) => r.some((c) => c.toLowerCase().includes(filterText)))
-                .map((r) => (
-                  <tr key={r[0]}>
-                    <td><strong>{r[0]}</strong></td>
-                    <td>{r[1]}</td>
-                    <td>{r[2]}</td>
+            {tab === 'Consultorios' && (
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Consultorio</th>
+                    <th scope="col">Servicio</th>
+                    <th scope="col">Profesional asignado</th>
+                    <th scope="col">Estado</th>
+                    <th scope="col">Acciones</th>
                   </tr>
-                ))}
-            </tbody>
-          </table>
-        )}
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.docId || r.id}>
+                      <td><strong>{r.name}</strong></td>
+                      <td>{r.detail1}</td>
+                      <td>{r.detail2}</td>
+                      <td>
+                        {r.status === 'activo' ? (
+                          <span className="active-chip">Activo</span>
+                        ) : (
+                          <span className="inactive-chip">Inactivo</span>
+                        )}
+                      </td>
+                      <td>
+                        <div className="row-actions">
+                          <Button variant="secondary" onClick={() => openEdit(r)}>Editar</Button>
+                          <Button variant="secondary" onClick={() => handleToggle(r)}>
+                            {r.status === 'activo' ? 'Desactivar' : 'Activar'}
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
 
-        {tab === 'Políticas de agenda' && (
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Política</th>
-                <th scope="col">Descripción</th>
-              </tr>
-            </thead>
-            <tbody>
-              {policiesData
-                .filter((r) => r.some((c) => c.toLowerCase().includes(filterText)))
-                .map((r) => (
-                  <tr key={r[0]}>
-                    <td><strong>{r[0]}</strong></td>
-                    <td>{r[1]}</td>
+            {tab === 'Políticas de agenda' && (
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Política</th>
+                    <th scope="col">Descripción</th>
+                    <th scope="col">Estado</th>
+                    <th scope="col">Acciones</th>
                   </tr>
-                ))}
-            </tbody>
-          </table>
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.docId || r.id}>
+                      <td><strong>{r.name}</strong></td>
+                      <td>{r.detail1}</td>
+                      <td>
+                        {r.status === 'activo' ? (
+                          <span className="active-chip">Activo</span>
+                        ) : (
+                          <span className="inactive-chip">Inactivo</span>
+                        )}
+                      </td>
+                      <td>
+                        <div className="row-actions">
+                          <Button variant="secondary" onClick={() => openEdit(r)}>Editar</Button>
+                          <Button variant="secondary" onClick={() => handleToggle(r)}>
+                            {r.status === 'activo' ? 'Desactivar' : 'Activar'}
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </>
         )}
       </section>
+
+      {modal && (
+        <Modal
+          title={modal === 'create' ? `Agregar ${CATALOG_TYPE_SINGULAR[formType]}` : `Editar ${CATALOG_TYPE_SINGULAR[formType]}`}
+          close={() => setModal(null)}
+        >
+          {saveError && (
+            <Alert kind="error">
+              <span>{saveError}</span>
+            </Alert>
+          )}
+          <Field label={labels.name} error={formErrors.name}>
+            <input value={formName} onChange={(e) => setFormName(e.target.value)} placeholder={labels.name} />
+          </Field>
+          <Field label={labels.detail1} error={formErrors.detail1}>
+            {formType === 'política' ? (
+              <textarea
+                value={formDetail1}
+                onChange={(e) => setFormDetail1(e.target.value)}
+                placeholder={labels.detail1}
+              />
+            ) : (
+              <input value={formDetail1} onChange={(e) => setFormDetail1(e.target.value)} placeholder={labels.detail1} />
+            )}
+          </Field>
+          {labels.detail2 && (
+            <Field label={labels.detail2} error={formErrors.detail2}>
+              <input value={formDetail2} onChange={(e) => setFormDetail2(e.target.value)} placeholder={labels.detail2} />
+            </Field>
+          )}
+          <div className="modal-actions">
+            <Button variant="secondary" onClick={() => setModal(null)}>Cancelar</Button>
+            <Button disabled={saving} onClick={handleSave}>
+              {saving ? 'Guardando...' : 'Guardar'}
+            </Button>
+          </div>
+        </Modal>
+      )}
     </>
   )
 }
+
 
 function Indicators() {
   const store = useStore()
@@ -2501,7 +2680,7 @@ export default function App() {
     if (screen === 'P-06') {
       return <MyAppointments session={session} reception={role === 'Recepción'} setScreen={setScreen} />
     }
-    if (screen === 'P-07') return <Catalogs />
+    if (screen === 'P-07') return <Catalogs session={session} />
     if (screen === 'P-08') return <Indicators />
     return <AuditLog />
   }, [session, screen, takenSlotIds])

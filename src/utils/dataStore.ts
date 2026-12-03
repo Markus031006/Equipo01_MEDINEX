@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { payloadFetch, type PayloadListResponse } from './payloadClient'
 import { usernameToEmail } from './authStore'
+import type { CatalogItem, CatalogStatus, CatalogType } from './catalogs'
 
 export type AppointmentStatus =
   | 'programada'
@@ -65,10 +66,18 @@ export interface SlotInfo {
   reasonDisabled?: string
 }
 
+export interface CatalogItemInput {
+  type: CatalogType
+  name: string
+  detail1: string
+  detail2: string
+}
+
 interface Store {
   appointments: Appointment[]
   blocks: ScheduleBlock[]
   audit: AuditEntry[]
+  catalogItems: CatalogItem[]
   loading: boolean
   error: string | null
 }
@@ -134,6 +143,7 @@ let store: Store = {
   appointments: [],
   blocks: [],
   audit: [],
+  catalogItems: [],
   loading: false,
   error: null,
 }
@@ -223,19 +233,39 @@ function mapPayloadAudit(doc: any): AuditEntry {
   }
 }
 
+function mapPayloadCatalogItem(doc: any): CatalogItem {
+  return {
+    id: doc.id,
+    docId: doc.id,
+    type: (doc.type as CatalogType) || 'servicio',
+    name: doc.name || '',
+    detail1: doc.detail1 || '',
+    detail2: doc.detail2 || '',
+    status: (doc.status as CatalogStatus) || 'activo',
+  }
+}
+
 export async function refreshStoreData(): Promise<void> {
   emit({ loading: true, error: null })
   try {
-    const [apptsRes, blocksRes, auditRes] = await Promise.all([
-      payloadFetch<PayloadListResponse<any>>('/appointments?limit=500&sort=-createdAt'),
-      payloadFetch<PayloadListResponse<any>>('/schedule-blocks?limit=200&sort=-createdAt'),
-      payloadFetch<PayloadListResponse<any>>('/audit-log?limit=300&sort=-createdAt'),
+    // Cada colección se carga de forma independiente: si una falla (por
+    // ejemplo, la bitácora), las demás siguen cargando y la app no se queda
+    // sin citas ni catálogos
+    const emptyList = { docs: [] } as unknown as PayloadListResponse<any>
+    const [apptsRes, blocksRes, auditRes, catalogRes] = await Promise.all([
+      payloadFetch<PayloadListResponse<any>>('/appointments?limit=500&sort=-createdAt').catch(() => emptyList),
+      payloadFetch<PayloadListResponse<any>>('/schedule-blocks?limit=200&sort=-createdAt').catch(() => emptyList),
+      payloadFetch<PayloadListResponse<any>>('/audit-log?limit=300&sort=-createdAt').catch(() => emptyList),
+      // Tolerante: si la colección de catálogos aún no existe en el backend,
+      // no debe romper la carga de citas, bloqueos ni bitácora
+      payloadFetch<PayloadListResponse<any>>('/catalog-items?limit=200&sort=type').catch(() => emptyList),
     ])
 
     emit({
       appointments: apptsRes.docs.map(mapPayloadAppointment),
       blocks: blocksRes.docs.map(mapPayloadBlock),
       audit: auditRes.docs.map(mapPayloadAudit),
+      catalogItems: catalogRes.docs.map(mapPayloadCatalogItem),
       loading: false,
       error: null,
     })
@@ -514,6 +544,79 @@ export async function createBlock(
   }
 }
 
+// ============================================================================
+// CATÁLOGOS (P-07) — crear, editar y activar/desactivar; sin borrado físico
+// ============================================================================
+export async function createCatalogItem(input: CatalogItemInput, actor: Actor): Promise<boolean> {
+  try {
+    const created = await payloadFetch<{ doc: any; id?: string }>('/catalog-items', {
+      method: 'POST',
+      body: JSON.stringify({
+        type: input.type,
+        name: input.name.trim(),
+        detail1: input.detail1.trim(),
+        detail2: input.detail2.trim(),
+        status: 'activo',
+      }),
+    })
+    const itemId = created?.doc?.id || created?.id || input.name
+    await logAuditRemote(actor, 'Agregó un elemento al catálogo', `${input.type} · ${input.name}`, 'Exitoso')
+    await refreshStoreData()
+    return true
+  } catch {
+    await logAuditRemote(actor, 'Intento de agregar un elemento al catálogo', `${input.type} · ${input.name}`, 'Rechazado')
+    return false
+  }
+}
+
+export async function updateCatalogItem(
+  docId: string,
+  input: CatalogItemInput,
+  actor: Actor
+): Promise<boolean> {
+  try {
+    await payloadFetch(`/catalog-items/${docId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        type: input.type,
+        name: input.name.trim(),
+        detail1: input.detail1.trim(),
+        detail2: input.detail2.trim(),
+      }),
+    })
+    await logAuditRemote(actor, 'Editó un elemento del catálogo', `${input.type} · ${input.name}`, 'Exitoso')
+    await refreshStoreData()
+    return true
+  } catch {
+    await logAuditRemote(actor, 'Intento de editar un elemento del catálogo', `${input.type} · ${input.name}`, 'Rechazado')
+    return false
+  }
+}
+
+export async function setCatalogItemStatus(
+  docId: string,
+  item: CatalogItem,
+  status: CatalogStatus,
+  actor: Actor
+): Promise<boolean> {
+  try {
+    await payloadFetch(`/catalog-items/${docId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    })
+    await logAuditRemote(
+      actor,
+      status === 'activo' ? 'Activó un elemento del catálogo' : 'Desactivó un elemento del catálogo',
+      `${item.type} · ${item.name}`,
+      'Exitoso'
+    )
+    await refreshStoreData()
+    return true
+  } catch {
+    return false
+  }
+}
+
 // Genera fechas hábiles (Lunes a Viernes) dentro de un rango dinámico [startDate, endDate]
 export function getWeekdaysInRange(startDateStr: string, endDateStr: string): string[] {
   const result: string[] = []
@@ -634,6 +737,27 @@ const DEMO_USERS = [
   { username: 'mario.beltran', rawPass: 'ti2026c', name: 'Ing. Mario Beltrán', role: 'TI' },
 ]
 
+// Valores actuales de P-07, como siembra inicial de la colección CatalogItems
+const SEED_CATALOG_ITEMS: CatalogItemInput[] = [
+  { type: 'servicio', name: 'Consulta general', detail1: '30 min', detail2: 'Presencial' },
+  { type: 'servicio', name: 'Nutrición', detail1: '30 min', detail2: 'Presencial / remota' },
+  { type: 'servicio', name: 'Psicología preventiva', detail1: '30 min', detail2: 'Presencial' },
+  { type: 'servicio', name: 'Orientación', detail1: '30 min', detail2: 'Presencial / remota' },
+  { type: 'profesional', name: 'Dra. Laura Mendoza', detail1: 'Consulta general', detail2: 'Consultorio 2' },
+  { type: 'profesional', name: 'Dr. Carlos Ibarra', detail1: 'Nutrición', detail2: 'Consultorio 3' },
+  { type: 'profesional', name: 'Lic. Sofía Herrera', detail1: 'Psicología preventiva', detail2: 'Consultorio 4' },
+  { type: 'profesional', name: 'Mtro. Diego Ramírez', detail1: 'Orientación', detail2: 'Consultorio 1' },
+  { type: 'consultorio', name: 'Consultorio 1', detail1: 'Orientación', detail2: 'Mtro. Diego Ramírez' },
+  { type: 'consultorio', name: 'Consultorio 2', detail1: 'Consulta general', detail2: 'Dra. Laura Mendoza' },
+  { type: 'consultorio', name: 'Consultorio 3', detail1: 'Nutrición', detail2: 'Dr. Carlos Ibarra' },
+  { type: 'consultorio', name: 'Consultorio 4', detail1: 'Psicología preventiva', detail2: 'Lic. Sofía Herrera' },
+  { type: 'política', name: 'Duración de franja', detail1: '30 minutos por cita para todos los servicios.', detail2: '' },
+  { type: 'política', name: 'Horario de atención', detail1: 'Lunes a viernes de 09:00 a 14:00 (cualquier fecha hábil futura y semana demo).', detail2: '' },
+  { type: 'política', name: 'Cancelaciones y reprogramaciones', detail1: 'Permitidas únicamente desde estados "programada" o "confirmada".', detail2: '' },
+  { type: 'política', name: 'Gestión de bloqueos', detail1: 'Los bloqueos retiran la disponibilidad pero no cancelan citas existentes automáticamente.', detail2: '' },
+  { type: 'política', name: 'Restricción de franjas', detail1: 'Las franjas ocupadas o bloqueadas no se ofrecen a nuevas solicitudes.', detail2: '' },
+]
+
 export async function seedDemoDataInPayload(): Promise<string> {
   let createdUsers = 0
 
@@ -661,5 +785,41 @@ export async function seedDemoDataInPayload(): Promise<string> {
     }
   }
 
-  return `Siembra completada (${createdUsers} usuarios nuevos verificados).`
+  // 2. Sembrar los catálogos de P-07 de forma idempotente
+  const createdCatalogItems = await seedCatalogItemsInPayload()
+
+  return `Siembra completada (${createdUsers} usuarios nuevos verificados, ${createdCatalogItems} elementos de catálogo nuevos).`
+}
+
+export async function seedCatalogItemsInPayload(): Promise<number> {
+  let created = 0
+  let existing: CatalogItem[] = []
+  try {
+    const res = await payloadFetch<PayloadListResponse<any>>('/catalog-items?limit=200')
+    existing = res.docs.map(mapPayloadCatalogItem)
+  } catch {
+    // La colección aún no existe en el backend: no se puede sembrar
+    return 0
+  }
+
+  for (const item of SEED_CATALOG_ITEMS) {
+    const alreadyThere = existing.some((e) => e.type === item.type && e.name === item.name)
+    if (alreadyThere) continue
+    try {
+      await payloadFetch('/catalog-items', {
+        method: 'POST',
+        body: JSON.stringify({
+          type: item.type,
+          name: item.name,
+          detail1: item.detail1,
+          detail2: item.detail2,
+          status: 'activo',
+        }),
+      })
+      created++
+    } catch {
+      // Si uno falla, se sigue con los demás
+    }
+  }
+  return created
 }

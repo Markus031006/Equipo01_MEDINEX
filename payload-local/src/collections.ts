@@ -2,6 +2,38 @@ import type { CollectionConfig } from 'payload'
 
 const isAuthenticated = ({ req: { user } }: any) => Boolean(user)
 
+// Coordinación y TI administran los catálogos (P-07); el resto solo los lee
+const isCatalogAdmin = ({ req: { user } }: any) =>
+  Boolean(user) && (user.role === 'Coordinación' || user.role === 'TI')
+
+export const CatalogItems: CollectionConfig = {
+  slug: 'catalog-items',
+  access: {
+    read: isAuthenticated,
+    create: isCatalogAdmin,
+    update: isCatalogAdmin,
+    delete: () => false, // No se borra físicamente: se desactiva (estado inactivo)
+  },
+  fields: [
+    {
+      name: 'type',
+      type: 'select',
+      required: true,
+      options: ['servicio', 'profesional', 'consultorio', 'política'],
+    },
+    { name: 'name', type: 'text', required: true },
+    { name: 'detail1', type: 'text' },
+    { name: 'detail2', type: 'text' },
+    {
+      name: 'status',
+      type: 'select',
+      required: true,
+      defaultValue: 'activo',
+      options: ['activo', 'inactivo'],
+    },
+  ],
+}
+
 export const Users: CollectionConfig = {
   slug: 'users',
   auth: true,
