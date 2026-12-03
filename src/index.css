@@ -542,3 +542,43 @@ button[aria-disabled="true"] {
   .p03-action-row { justify-content: stretch; }
   .p03-action-row .btn { width: 100%; }
 }
+
+/* ---- Práctica 5: calendario semanal visual (P-02) y colores por estado (P-04) ---- */
+.week-grid-wrap { overflow-x: auto; }
+.week-legend { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 12px; color: var(--muted); font-size: 14px; }
+.week-legend span { display: flex; align-items: center; gap: 6px; }
+.legend-swatch { display: inline-block; width: 14px; height: 14px; border-radius: 4px; }
+.legend-swatch.free { border: 1px solid #86efac; background: #f0fdf4; }
+.legend-swatch.taken { border: 1px solid #e2e8f0; background: #f1f5f9; }
+.legend-swatch.selected { border: 1px solid var(--primary); background: #eff6ff; }
+.week-grid { display: grid; grid-template-columns: 56px repeat(5, minmax(0, 1fr)); gap: 6px; min-width: 640px; }
+.week-grid-head, .week-grid-row { display: contents; }
+.week-time-head { min-height: 48px; }
+.week-day-head { display: flex; min-height: 48px; flex-direction: column; align-items: center; justify-content: center; gap: 1px; padding: 6px 4px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafc; color: var(--muted); font-size: 14px; font-weight: 700; }
+.week-day-head strong { color: #334155; font-size: 14px; }
+.week-day-head.is-today { border-color: #93c5fd; background: #dbeafe; color: #1e40af; }
+.week-day-head.is-today strong { color: #1e40af; }
+.week-time-label { display: flex; align-items: center; justify-content: flex-end; padding-right: 8px; color: #94a3b8; font-size: 14px; }
+.week-cell { min-height: 48px; padding: 4px 6px; border-radius: 8px; font-size: 13px; font-weight: 600; transition: background .15s, border-color .15s, transform .1s; }
+.week-cell.is-free { color: #15803d; border: 1px solid #bbf7d0; background: #f0fdf4; }
+.week-cell.is-free:hover { border-color: #22c55e; background: #dcfce7; }
+.week-cell.is-free:active { transform: scale(.98); }
+.week-cell.is-taken { color: #94a3b8; border: 1px solid #e2e8f0; background: #f1f5f9; cursor: not-allowed; font-weight: 500; }
+.week-cell.is-selected { color: #1e40af; border: 1px solid var(--primary); outline: 2px solid var(--primary); background: #eff6ff; }
+.week-cell.is-past { border: 1px solid #f1f5f9; background: #fafafa; cursor: default; }
+.week-grid-hint { margin: 12px 0 0; font-size: 14px; }
+
+/* Colores por estado en la agenda (P-04): mismo lenguaje que las etiquetas .status */
+.calendar-appt.status-programada { color: #1e3a8a; border-color: #93c5fd; border-left-color: var(--primary); background: #dbeafe; }
+.calendar-appt.status-confirmada { color: #166534; border-color: #86efac; border-left-color: #16a34a; background: #dcfce7; }
+.calendar-appt.status-atendida { color: #115e59; border-color: #5eead4; border-left-color: #0d9488; background: #ccfbf1; }
+.calendar-appt.status-no-presentada { color: #92400e; border-color: #fcd34d; border-left-color: #d97706; background: #fef3c7; }
+.calendar-appt.status-cancelada { color: #991b1b; border-color: #fca5a5; border-left-color: #dc2626; background: #fee2e2; }
+
+/* Día de hoy en la agenda (P-04) */
+.calendar-head > div.is-today { background: #dbeafe; color: #1e40af; }
+.calendar-head > div.is-today strong { color: #1e40af; }
+.day-col.is-today { background: repeating-linear-gradient(to bottom, #eff6ff 0, #eff6ff 87px, #bfdbfe 88px); }
+
+/* Bloqueos: mismo rayado, más limpio */
+.blocked { border-color: #cbd5e1; border-left: 3px solid #94a3b8; color: #64748b; background: repeating-linear-gradient(135deg, #f8fafc, #f8fafc 6px, #eef2f7 6px, #eef2f7 8px); }

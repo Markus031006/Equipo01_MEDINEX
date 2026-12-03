@@ -19,6 +19,8 @@ import {
   rescheduleAppointment,
   createBlock,
   getSlotsForRange,
+  getWeekdaysInRange,
+  WORKING_TIMES,
   professionalNames,
   formatDateLabel,
   seedDemoDataInPayload,
@@ -612,6 +614,25 @@ function Reserve({
     )
   }, [service, dateFrom, dateTo, todayStr, store.appointments, store.blocks])
 
+  // Días Lun–Vie de la semana mostrada y acceso rápido al slot de cada celda
+  const weekDays = useMemo(() => {
+    const dayNames = ['DOM', 'LUN', 'MAR', 'MIÉ', 'JUE', 'VIE', 'SÁB']
+    return getWeekdaysInRange(dateFrom, dateTo).map((dateVal) => {
+      const dayOfWeek = new Date(`${dateVal}T00:00:00Z`).getUTCDay()
+      return {
+        dateVal,
+        dayName: dayNames[dayOfWeek],
+        shortDate: formatDateLabel(dateVal).replace(' 2026', ''),
+      }
+    })
+  }, [dateFrom, dateTo])
+
+  const slotByKey = useMemo(() => {
+    const map = new Map<string, SlotInfo>()
+    slots.forEach((s) => map.set(`${s.dateVal}-${s.start}`, s))
+    return map
+  }, [slots])
+
   useEffect(() => {
     if (errorMsg && alertRef.current) {
       alertRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -811,46 +832,51 @@ function Reserve({
               <p className="muted">Selecciona un rango que incluya días hábiles (lunes a viernes).</p>
             </div>
           ) : (
-            <div className="slot-cards-container">
-              {slots.map((s) => {
-                const isTaken = !s.isAvailable || takenSlotIds.includes(`${s.service}:${s.id}`)
-                const isSelected = selectedSlot?.id === s.id && !isTaken
-
-                return (
-                  <div
-                    key={s.id}
-                    className={`slot-card ${isTaken ? 'is-disabled' : ''} ${isSelected ? 'is-selected' : ''}`}
-                  >
-                    <div className="slot-card-body">
-                      <div className="slot-date-row">
-                        <strong>{formatDateLabel(s.dateVal)}</strong>
-                        <span className="slot-time"><Icon name="clock" size={16} /> {s.timeLabel}</span>
-                      </div>
-                      <div className="slot-meta">
-                        <span>{s.service}</span> · <span>{s.professional}</span>
-                      </div>
-                      <div className="slot-room"><Icon name="users" size={16} /> {s.room}</div>
+            <div className="week-grid-wrap">
+              <div className="week-legend">
+                <span><i className="legend-swatch free" /> Libre</span>
+                <span><i className="legend-swatch taken" /> Ocupado</span>
+                <span><i className="legend-swatch selected" /> Seleccionada</span>
+              </div>
+              <div className="week-grid" role="grid" aria-label="Calendario semanal de franjas disponibles">
+                <div className="week-grid-head">
+                  <div className="week-time-head" />
+                  {weekDays.map((d) => (
+                    <div key={d.dateVal} className={`week-day-head ${d.dateVal === todayStr ? 'is-today' : ''}`}>
+                      <span>{d.dayName}</span>
+                      <strong>{d.shortDate}</strong>
                     </div>
-                    <div className="slot-card-action">
-                      {isTaken ? (
-                        <Button
-                          variant="secondary"
-                          onClick={() => handleSelectSlot(s)}
+                  ))}
+                </div>
+                {WORKING_TIMES.map((start) => (
+                  <div className="week-grid-row" key={start}>
+                    <div className="week-time-label">{start}</div>
+                    {weekDays.map((d) => {
+                      const slot = slotByKey.get(`${d.dateVal}-${start}`)
+                      if (!slot || d.dateVal < todayStr) {
+                        return <div key={d.dateVal} className="week-cell is-past" aria-hidden="true" />
+                      }
+                      const isTaken = !slot.isAvailable || takenSlotIds.includes(`${slot.service}:${slot.id}`)
+                      const isSelected = selectedSlot?.id === slot.id && !isTaken
+                      const cellLabel = isTaken
+                        ? (slot.reasonDisabled?.startsWith('Bloqueo') ? 'Bloqueo' : 'Ocupado')
+                        : isSelected ? 'Seleccionada' : 'Libre'
+                      return (
+                        <button
+                          key={d.dateVal}
+                          type="button"
+                          className={`week-cell ${isTaken ? 'is-taken' : 'is-free'} ${isSelected ? 'is-selected' : ''}`}
+                          aria-label={`${formatDateLabel(slot.dateVal)}, ${slot.timeLabel}, ${cellLabel}`}
+                          onClick={() => handleSelectSlot(slot)}
                         >
-                          {s.reasonDisabled || 'No disponible'}
-                        </Button>
-                      ) : (
-                        <Button
-                          variant={isSelected ? 'primary' : 'secondary'}
-                          onClick={() => handleSelectSlot(s)}
-                        >
-                          {isSelected ? 'Seleccionada' : 'Seleccionar'}
-                        </Button>
-                      )}
-                    </div>
+                          {cellLabel}
+                        </button>
+                      )
+                    })}
                   </div>
-                )
-              })}
+                ))}
+              </div>
+              <p className="muted week-grid-hint">Toca una franja libre para seleccionarla y ver el resumen.</p>
             </div>
           )}
         </section>
@@ -1218,6 +1244,7 @@ function Agenda({ session, setScreen }: { session: Session; setScreen: (s: Scree
   const [transitionError, setTransitionError] = useState<string | null>(null)
 
   const profName = session.name
+  const todayStr = new Date().toISOString().slice(0, 10)
 
   // Calcular dinámicamente las 5 columnas (Lun-Vie) según weekOffset partiendo de la semana base 2026-10-26
   const dayColumns = useMemo(() => {
@@ -1235,9 +1262,10 @@ function Agenda({ session, setScreen }: { session: Session; setScreen: (s: Scree
         date: formatDateLabel(val),
         val,
         col: idx + 1,
+        isToday: val === todayStr,
       }
     })
-  }, [weekOffset])
+  }, [weekOffset, todayStr])
 
   const weekStartStr = dayColumns[0].val
   const weekEndStr = dayColumns[4].val
@@ -1358,7 +1386,7 @@ function Agenda({ session, setScreen }: { session: Session; setScreen: (s: Scree
             <div className="calendar-head">
               <div />
               {dayColumns.map((d) => (
-                <div key={d.val}>
+                <div key={d.val} className={d.isToday ? 'is-today' : ''}>
                   {d.day}<strong>{d.date.replace(' 2026', '')}</strong>
                 </div>
               ))}
@@ -1371,7 +1399,7 @@ function Agenda({ session, setScreen }: { session: Session; setScreen: (s: Scree
               </div>
 
               {dayColumns.map((c) => (
-                <div className="day-col" key={c.val}>
+                <div className={`day-col ${c.isToday ? 'is-today' : ''}`} key={c.val}>
                   {profBlocks
                     .filter((b) => b.startDate <= c.val && b.endDate >= c.val)
                     .map((b) => {
@@ -1399,7 +1427,7 @@ function Agenda({ session, setScreen }: { session: Session; setScreen: (s: Scree
                       return (
                         <button
                           key={a.id}
-                          className={`calendar-appt ${isSelected ? 'selected' : ''}`}
+                          className={`calendar-appt status-${a.status.replace(' ', '-')} ${isSelected ? 'selected' : ''}`}
                           style={{ top, height, position: 'absolute', left: 2, right: 2 }}
                           onClick={() => {
                             setSelectedApptId(a.id)
@@ -1407,7 +1435,7 @@ function Agenda({ session, setScreen }: { session: Session; setScreen: (s: Scree
                           }}
                         >
                           <strong>{a.start} · {a.patientName}</strong>
-                          <span>Cita · {a.status}</span>
+                          <span>{a.status}</span>
                         </button>
                       )
                     })}
