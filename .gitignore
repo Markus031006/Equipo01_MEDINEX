@@ -19,3 +19,8 @@ logs/
 # beside it.
 /.plugins/
 /.opencode-skills/
+
+# Build local de Next.js (payload-local)
+payload-local/.next/
+# Base SQLite local de pruebas
+payload-local/medinex.db

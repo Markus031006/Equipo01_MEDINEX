@@ -1,4 +1,5 @@
 import type { CollectionConfig } from 'payload'
+import { appointmentAfterChange } from './appointmentNotifications'
 
 const isAuthenticated = ({ req: { user } }: any) => Boolean(user)
 
@@ -32,6 +33,11 @@ export const Appointments: CollectionConfig = {
     create: isAuthenticated,
     update: isAuthenticated,
     delete: isAuthenticated,
+  },
+  // RF-10: avisa por correo al paciente cuando la cita se crea, se confirma,
+  // se reprograma o se cancela. El hook solo observa; no cambia reglas.
+  hooks: {
+    afterChange: [appointmentAfterChange],
   },
   fields: [
     { name: 'folio', type: 'text', required: true, unique: true },
