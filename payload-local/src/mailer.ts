@@ -44,12 +44,12 @@ function buildTransporter(user: string, appPassword: string): Transporter {
 
 // Manda un correo ya armado. Devuelve true si se envió, false si no (falta
 // de configuración o error de envío). Nunca lanza: un fallo de correo no
-// debe tumbar la creación ni el cambio de estado de una cita.
-export async function sendAppointmentEmail(email: ComposedEmail): Promise<boolean> {
+// debe tumbar la creación ni el cambio de estado de una cita o solicitud.
+export async function sendEmail(email: ComposedEmail): Promise<boolean> {
   const config = getMailConfig()
   if (!config) {
     console.warn(
-      '[RF-10] Correo no configurado (faltan GMAIL_USER o GMAIL_APP_PASSWORD); no se envió el aviso.'
+      '[Correo] No configurado (faltan GMAIL_USER o GMAIL_APP_PASSWORD); no se envió el aviso.'
     )
     return false
   }
@@ -65,9 +65,13 @@ export async function sendAppointmentEmail(email: ComposedEmail): Promise<boolea
     })
     return true
   } catch (err) {
-    console.warn(`[RF-10] No se pudo enviar el correo a ${email.to}:`, err)
+    console.warn(`[Correo] No se pudo enviar el correo a ${email.to}:`, err)
     // El transporte pudo quedar en mal estado; se recrea en el próximo envío
     transporter = null
     return false
   }
+}
+
+export async function sendAppointmentEmail(email: ComposedEmail): Promise<boolean> {
+  return sendEmail(email)
 }

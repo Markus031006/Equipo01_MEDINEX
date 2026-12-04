@@ -24,6 +24,9 @@ import {
   createCatalogItem,
   updateCatalogItem,
   setCatalogItemStatus,
+  changeAccountRequestStatus,
+  updateApproverEmail,
+  getApproverEmail,
   getSlotsForRange,
   getWeekdaysInRange,
   WORKING_TIMES,
@@ -39,7 +42,17 @@ import {
   type DataRequest,
   type DataRequestType,
   type DataRequestStatus,
+  type AccountRequest,
+  type AccountRequestStatus,
 } from './utils/dataStore'
+
+import {
+  nextAccountRequestStatuses,
+  REGISTER_ROLES,
+  type AccountRequestRole,
+} from './utils/accountRequests'
+
+import type { RegisterRole } from './utils/authStore'
 
 import {
   validateDataRequestForm,
@@ -67,8 +80,8 @@ import {
   saveNotificationEmail,
 } from './utils/notificationEmail'
 
-type Role = 'Paciente' | 'Recepción' | 'Profesional' | 'Coordinación' | 'TI'
-type Screen = 'P-02' | 'P-03' | 'P-04' | 'P-05' | 'P-06' | 'P-07' | 'P-08' | 'P-09' | 'P-10' | 'P-11'
+type Role = 'Paciente' | 'Recepción' | 'Profesional' | 'Coordinación' | 'TI' | 'Administrador'
+type Screen = 'P-02' | 'P-03' | 'P-04' | 'P-05' | 'P-06' | 'P-07' | 'P-08' | 'P-09' | 'P-10' | 'P-11' | 'P-12'
 type IconName =
   | 'calendar'
   | 'clock'
@@ -93,6 +106,7 @@ const roleLabels: Record<Role, string> = {
   Profesional: 'Profesional',
   Coordinación: 'Coordinación',
   TI: 'TI institucional',
+  Administrador: 'Administrador',
 }
 
 const roleMenu: Record<Role, { id: Screen; label: string; icon: IconName }[]> = {
@@ -114,10 +128,25 @@ const roleMenu: Record<Role, { id: Screen; label: string; icon: IconName }[]> = 
     { id: 'P-08', label: 'Indicadores', icon: 'chart' },
     { id: 'P-09', label: 'Bitácora', icon: 'log' },
     { id: 'P-11', label: 'Solicitudes de datos', icon: 'users' },
+    { id: 'P-12', label: 'Solicitudes de cuentas', icon: 'users' },
   ],
   TI: [
     { id: 'P-09', label: 'Bitácora', icon: 'log' },
     { id: 'P-11', label: 'Solicitudes de datos', icon: 'users' },
+    { id: 'P-12', label: 'Solicitudes de cuentas', icon: 'users' },
+  ],
+  Administrador: [
+    { id: 'P-02', label: 'Reservar cita', icon: 'plus' },
+    { id: 'P-03', label: 'Registrar cita', icon: 'plus' },
+    { id: 'P-04', label: 'Mi agenda', icon: 'calendar' },
+    { id: 'P-05', label: 'Bloquear horario', icon: 'lock' },
+    { id: 'P-06', label: 'Mis citas', icon: 'calendar' },
+    { id: 'P-07', label: 'Catálogos y políticas', icon: 'settings' },
+    { id: 'P-08', label: 'Indicadores', icon: 'chart' },
+    { id: 'P-09', label: 'Bitácora', icon: 'log' },
+    { id: 'P-10', label: 'Mis datos', icon: 'eye' },
+    { id: 'P-11', label: 'Solicitudes de datos', icon: 'users' },
+    { id: 'P-12', label: 'Solicitudes de cuentas', icon: 'users' },
   ],
 }
 
@@ -132,6 +161,7 @@ const screenTitles: Record<Screen, [string, string]> = {
   'P-09': ['Bitácora', 'Consulta la actividad administrativa del sistema.'],
   'P-10': ['Mis datos', 'Solicita la corrección o eliminación de tus datos personales.'],
   'P-11': ['Solicitudes de datos', 'Atiende las solicitudes de corrección o eliminación de datos personales.'],
+  'P-12': ['Solicitudes de cuentas', 'Aprueba o rechaza las solicitudes de cuentas del personal.'],
 }
 
 function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
@@ -186,6 +216,16 @@ function dataRequestStatusClass(status: DataRequestStatus): string {
     'pendiente': 'status-pendiente',
     'en revisión': 'status-en-revision',
     'resuelta': 'status-resuelta',
+    'rechazada': 'status-rechazada',
+  }
+  return classes[status]
+}
+
+// P-12: clase CSS del estado de una solicitud de cuenta
+function accountRequestStatusClass(status: AccountRequestStatus): string {
+  const classes: Record<AccountRequestStatus, string> = {
+    'pendiente': 'status-pendiente',
+    'aprobada': 'status-aprobada',
     'rechazada': 'status-rechazada',
   }
   return classes[status]
@@ -248,11 +288,12 @@ function Login({
     setSelectedDemoRole(role)
     setError(false)
     const demoAccounts: Record<Role, string> = {
-      Paciente: 'markus',
+      Paciente: 'ana.torres',
       Recepción: 'luis.perez',
       Profesional: 'laura.mendoza',
       Coordinación: 'elena.vargas',
       TI: 'raul.campos',
+      Administrador: 'administrador',
     }
     setUsername(demoAccounts[role])
   }
@@ -394,11 +435,14 @@ function RegisterForm({
   onRegisterSuccess,
 }: {
   onGoToLogin: () => void
-  onRegisterSuccess: (username: string) => void
+  onRegisterSuccess: (username: string, pending: boolean) => void
 }) {
   const [name, setName] = useState('')
   const [username, setUsername] = useState('')
   const [id, setId] = useState('')
+  const [email, setEmail] = useState('')
+  const [phone, setPhone] = useState('')
+  const [role, setRole] = useState<RegisterRole>('Paciente')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -415,6 +459,9 @@ function RegisterForm({
       name,
       username,
       id,
+      email,
+      phone,
+      role,
       password,
       confirmPassword,
     })
@@ -424,7 +471,7 @@ function RegisterForm({
     if (!res.ok && res.errors) {
       setErrors(res.errors)
     } else if (res.ok && res.username) {
-      onRegisterSuccess(res.username)
+      onRegisterSuccess(res.username, res.pending ?? false)
     }
   }
 
@@ -491,6 +538,39 @@ function RegisterForm({
               maxLength={9}
               required
             />
+          </Field>
+
+          <Field label="Correo electrónico" error={errors.email} hint="Ahí te avisaremos cuando tu cuenta esté activa.">
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => { setEmail(e.target.value); setErrors((prev) => ({ ...prev, email: '', form: '' })) }}
+              placeholder="Ej. nombre@correo.com"
+              required
+            />
+          </Field>
+
+          <Field label="Número de teléfono" error={errors.phone}>
+            <input
+              type="tel"
+              value={phone}
+              onChange={(e) => { setPhone(e.target.value); setErrors((prev) => ({ ...prev, phone: '', form: '' })) }}
+              placeholder="Ej. 2221234567"
+              inputMode="tel"
+              required
+            />
+          </Field>
+
+          <Field label="Rol" hint={role === 'Paciente' ? 'Tu cuenta se crea de inmediato.' : 'Tu cuenta necesita aprobación de Coordinación antes de poder entrar.'}>
+            <select
+              value={role}
+              onChange={(e) => setRole(e.target.value as RegisterRole)}
+              aria-label="Rol"
+            >
+              {REGISTER_ROLES.map((r) => (
+                <option key={r} value={r}>{r}</option>
+              ))}
+            </select>
           </Field>
 
           <Field label="Contraseña" error={errors.password} hint="Mínimo 8 caracteres, con una letra y un número.">
@@ -2954,6 +3034,201 @@ function AuditLog() {
   )
 }
 
+// P-12: Coordinación, TI y el Administrador ven las solicitudes de cuentas
+// del personal. Coordinación y el Administrador aprueban o rechazan y pueden
+// cambiar el correo del encargado; TI solo consulta. La contraseña de la
+// solicitud nunca se muestra aquí.
+function AccountRequestsReview({ session }: { session: Session }) {
+  const store = useStore()
+  const [statusFilter, setStatusFilter] = useState<'todas' | AccountRequestStatus>('todas')
+  const [search, setSearch] = useState('')
+  const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
+  const [actingId, setActingId] = useState<string | null>(null)
+  const [approverEmail, setApproverEmail] = useState('')
+  const [savingEmail, setSavingEmail] = useState(false)
+  const [emailError, setEmailError] = useState('')
+
+  const canDecide = session.role === 'Coordinación' || session.role === 'Administrador'
+
+  useEffect(() => {
+    setApproverEmail(getApproverEmail())
+  }, [store.appConfig])
+
+  const filtered = useMemo(() => {
+    return store.accountRequests.filter((r) => {
+      const matchStatus = statusFilter === 'todas' || r.estado === statusFilter
+      const q = search.toLowerCase()
+      const matchSearch =
+        !q ||
+        r.nombre.toLowerCase().includes(q) ||
+        r.usuario.toLowerCase().includes(q) ||
+        r.correo.toLowerCase().includes(q) ||
+        r.rol.toLowerCase().includes(q)
+      return matchStatus && matchSearch
+    })
+  }, [store.accountRequests, statusFilter, search])
+
+  const handleChangeStatus = async (request: AccountRequest, next: AccountRequestStatus) => {
+    setActingId(request.id)
+    setNotice(null)
+    const ok = await changeAccountRequestStatus(
+      request,
+      next,
+      { name: session.name, role: session.role, username: session.username, id: session.id ?? '' }
+    )
+    setActingId(null)
+    setNotice(
+      ok
+        ? next === 'aprobada'
+          ? { kind: 'success', text: `La cuenta ${request.usuario} quedó activa. Ya puede iniciar sesión.` }
+          : { kind: 'success', text: `La solicitud de ${request.nombre} fue rechazada.` }
+        : { kind: 'error', text: 'No se pudo cambiar el estado de la solicitud.' }
+    )
+  }
+
+  const handleSaveEmail = async () => {
+    const clean = approverEmail.trim()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+      setEmailError('Escribe un correo válido, por ejemplo nombre@correo.com.')
+      return
+    }
+    setEmailError('')
+    setSavingEmail(true)
+    const ok = await updateApproverEmail(clean, {
+      name: session.name,
+      role: session.role,
+      username: session.username,
+      id: session.id ?? '',
+    })
+    setSavingEmail(false)
+    setNotice(
+      ok
+        ? { kind: 'success', text: 'Correo del encargado actualizado. Los avisos de solicitudes nuevas llegarán a ese correo y a todos los usuarios de Coordinación.' }
+        : { kind: 'error', text: 'No se pudo actualizar el correo del encargado.' }
+    )
+  }
+
+  return (
+    <>
+      <PageHeader screen="P-12" />
+
+      {notice && (
+        <Alert kind={notice.kind}>
+          <strong>{notice.text}</strong>
+        </Alert>
+      )}
+
+      <section className="table-card">
+        <div style={{ padding: '1rem 1rem 0' }}>
+          <Field
+            label="Correo para solicitudes de cuentas"
+            hint="Los avisos de solicitudes nuevas llegan a este correo y a todos los usuarios con rol Coordinación."
+            error={emailError}
+          >
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <input
+                type="email"
+                value={approverEmail}
+                disabled={!canDecide}
+                onChange={(e) => { setApproverEmail(e.target.value); setEmailError('') }}
+                placeholder="Ej. nombre@correo.com"
+                style={{ flex: 1, minWidth: '220px' }}
+              />
+              {canDecide && (
+                <Button variant="secondary" disabled={savingEmail} onClick={handleSaveEmail}>
+                  {savingEmail ? 'Guardando...' : 'Guardar correo'}
+                </Button>
+              )}
+            </div>
+          </Field>
+        </div>
+
+        <div className="table-toolbar audit-toolbar">
+          <div className="search-field">
+            <Icon name="search" size={18} />
+            <input
+              placeholder="Buscar nombre, usuario, correo o rol"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'todas' | AccountRequestStatus)}
+            aria-label="Filtrar por estado"
+          >
+            <option value="todas">Todos los estados</option>
+            <option value="pendiente">Pendiente</option>
+            <option value="aprobada">Aprobada</option>
+            <option value="rechazada">Rechazada</option>
+          </select>
+          <Button variant="secondary" onClick={() => refreshStoreData()}>
+            Actualizar
+          </Button>
+        </div>
+
+        {filtered.length === 0 ? (
+          <div style={{ padding: '2rem', textAlign: 'center' }}>
+            <p className="muted">No hay solicitudes de cuentas.</p>
+          </div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Fecha</th>
+                <th scope="col">Solicitante</th>
+                <th scope="col">Correo</th>
+                <th scope="col">Teléfono</th>
+                <th scope="col">Rol solicitado</th>
+                <th scope="col">Estado</th>
+                <th scope="col">Acciones</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map((r) => (
+                <tr key={r.id}>
+                  <td>{r.createdAt}</td>
+                  <td>
+                    <strong>{r.nombre}</strong>
+                    <br />
+                    <span className="muted">{r.usuario}</span>
+                  </td>
+                  <td>{r.correo}</td>
+                  <td>{r.telefono}</td>
+                  <td>{r.rol}</td>
+                  <td>
+                    <span className={`data-request-status ${accountRequestStatusClass(r.estado)}`}>
+                      {r.estado}
+                    </span>
+                  </td>
+                  <td>
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      {canDecide &&
+                        nextAccountRequestStatuses(r.estado).map((next) => (
+                          <Button
+                            key={next}
+                            variant={next === 'rechazada' ? 'danger' : 'secondary'}
+                            disabled={actingId === r.id}
+                            onClick={() => handleChangeStatus(r, next)}
+                          >
+                            {next === 'aprobada' ? 'Aprobar' : 'Rechazar'}
+                          </Button>
+                        ))}
+                      {(!canDecide || nextAccountRequestStatuses(r.estado).length === 0) && (
+                        <span className="muted">Sin acciones</span>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </>
+  )
+}
+
 export default function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [screen, setScreen] = useState<Screen>('P-02')
@@ -2988,9 +3263,13 @@ export default function App() {
     setTakenSlotIds((prev) => (prev.includes(id) ? prev : [...prev, id]))
   }
 
-  const handleRegisterSuccess = () => {
+  const handleRegisterSuccess = (_username: string, pending: boolean) => {
     setAuthView('login')
-    setRegisterSuccessMessage('Cuenta creada en Payload CMS. Ahora inicia sesión con tu usuario y contraseña.')
+    setRegisterSuccessMessage(
+      pending
+        ? 'Tu solicitud fue enviada. Se necesita verificar tu información para acceder y se te notificará a través del correo cuando tu cuenta ya esté activa.'
+        : 'Cuenta creada en Payload CMS. Ahora inicia sesión con tu usuario y contraseña.'
+    )
   }
 
   const view = useMemo(() => {
@@ -3020,6 +3299,7 @@ export default function App() {
     if (screen === 'P-08') return <Indicators />
     if (screen === 'P-10') return <MyDataRequests session={session} />
     if (screen === 'P-11') return <DataRequestsReview session={session} />
+    if (screen === 'P-12') return <AccountRequestsReview session={session} />
     return <AuditLog />
   }, [session, screen, takenSlotIds])
 

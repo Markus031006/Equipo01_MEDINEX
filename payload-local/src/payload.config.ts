@@ -4,7 +4,7 @@ import { sqliteAdapter } from '@payloadcms/db-sqlite'
 import { postgresAdapter } from '@payloadcms/db-postgres'
 import { lexicalEditor } from '@payloadcms/richtext-lexical'
 import { fileURLToPath } from 'url'
-import { Users, Appointments, ScheduleBlocks, AuditLog, DataRequests, CatalogItems } from './collections'
+import { Users, Appointments, ScheduleBlocks, AuditLog, DataRequests, CatalogItems, AccountRequests, AppConfig } from './collections'
 import { migrations as sqliteMigrations } from './migrations'
 import { migrations as postgresMigrations } from './migrations-postgres'
 
@@ -49,7 +49,7 @@ export default buildConfig({
   admin: {
     user: Users.slug,
   },
-  collections: [Users, Appointments, ScheduleBlocks, AuditLog, DataRequests, CatalogItems],
+  collections: [Users, Appointments, ScheduleBlocks, AuditLog, DataRequests, CatalogItems, AccountRequests, AppConfig],
   editor: lexicalEditor(),
   secret: process.env.PAYLOAD_SECRET || '',
   serverURL: process.env.PAYLOAD_SERVER_URL || 'http://localhost:3000',

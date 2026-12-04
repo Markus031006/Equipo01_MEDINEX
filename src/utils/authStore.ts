@@ -1,6 +1,12 @@
 import { payloadFetch, setAuthToken } from './payloadClient'
+import { isValidEmail } from '../../payload-local/src/notifications'
+import type { AccountRequestRole } from './accountRequests'
+import { REGISTER_ROLES } from './accountRequests'
 
-export type Role = 'Paciente' | 'Recepción' | 'Profesional' | 'Coordinación' | 'TI'
+export type Role = 'Paciente' | 'Recepción' | 'Profesional' | 'Coordinación' | 'TI' | 'Administrador'
+
+// Roles que se pueden elegir al crear cuenta (sin Administrador)
+export type RegisterRole = AccountRequestRole | 'Paciente'
 
 export interface Session {
   userId?: string
@@ -17,10 +23,13 @@ export interface RegisterInput {
   id: string
   password: string
   confirmPassword: string
+  email: string
+  phone: string
+  role: RegisterRole
 }
 
 export type RegisterResult =
-  | { ok: true; username: string }
+  | { ok: true; username: string; pending?: boolean }
   | { ok: false; errors: Record<string, string> }
 
 const SESSION_KEY = 'medinex_session'
@@ -37,6 +46,9 @@ export async function registerUser(input: RegisterInput): Promise<RegisterResult
   const name = input.name.trim()
   const username = input.username.trim().toLowerCase()
   const id = input.id.trim()
+  const email = input.email.trim()
+  const phone = input.phone.trim()
+  const role: RegisterRole = (REGISTER_ROLES as string[]).includes(input.role) ? input.role : 'Paciente'
 
   if (!name) errors.name = 'Este campo es obligatorio'
   if (!username) errors.username = 'Este campo es obligatorio'
@@ -49,6 +61,9 @@ export async function registerUser(input: RegisterInput): Promise<RegisterResult
     errors.id = 'La matrícula debe tener 9 dígitos.'
   }
 
+  if (!isValidEmail(email)) errors.email = 'Escribe un correo válido, por ejemplo nombre@correo.com.'
+  if (!phone) errors.phone = 'Escribe tu número de teléfono'
+
   if (!input.password) errors.password = 'Este campo es obligatorio'
   else if (input.password.length < 8 || !/[A-Za-z]/.test(input.password) || !/\d/.test(input.password)) {
     errors.password = 'Mínimo 8 caracteres, con al menos una letra y un número.'
@@ -60,6 +75,40 @@ export async function registerUser(input: RegisterInput): Promise<RegisterResult
   }
 
   if (Object.keys(errors).length > 0) return { ok: false, errors }
+
+  // Cuentas de personal (Recepción, Profesional, Coordinación, TI): no se
+  // crean directo; se manda una solicitud que Coordinación o el
+  // Administrador aprueba o rechaza en P-12. La contraseña se guarda en la
+  // solicitud solo para crear la cuenta al aprobarla; nunca se manda por
+  // correo ni se muestra en la interfaz.
+  if (role !== 'Paciente') {
+    try {
+      await payloadFetch(
+        '/account-requests',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            nombre: name,
+            correo: email,
+            telefono: phone,
+            usuario: username,
+            rol: role,
+            estado: 'pendiente',
+            contrasena: input.password,
+            matricula: id,
+          }),
+        },
+        true
+      )
+      return { ok: true, username, pending: true }
+    } catch (err: any) {
+      const msg = String(err?.message || '')
+      if (msg.toLowerCase().includes('usuario') || msg.toLowerCase().includes('duplicate')) {
+        return { ok: false, errors: { username: 'Ese nombre de usuario ya está registrado o tiene una solicitud pendiente.' } }
+      }
+      return { ok: false, errors: { form: msg || 'No se pudo enviar la solicitud al servidor.' } }
+    }
+  }
 
   try {
     await payloadFetch(
