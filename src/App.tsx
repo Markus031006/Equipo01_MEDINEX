@@ -311,7 +311,7 @@ function Login({
               type="text"
               value={username}
               onChange={(e) => { setUsername(e.target.value); setError(false) }}
-              placeholder="Ej. markus o tu usuario"
+              placeholder="Escribe tu usuario"
               autoComplete="username"
               required
             />
@@ -476,7 +476,7 @@ function RegisterForm({
               type="text"
               value={username}
               onChange={(e) => { setUsername(e.target.value); setErrors((prev) => ({ ...prev, username: '', form: '' })) }}
-              placeholder="Ej. pedro.morales"
+              placeholder="Escribe tu usuario"
               required
             />
           </Field>
