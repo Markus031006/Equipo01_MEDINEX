@@ -6,8 +6,15 @@ import {
   type DataRequestStatus,
   type DataRequestType,
 } from './dataRequests'
+import {
+  canChangeAccountRequestStatus,
+  type AccountRequestRole,
+  type AccountRequestStatus,
+} from './accountRequests'
+import { DEFAULT_APPROVER_EMAIL } from '../../payload-local/src/notifications'
 
 export type { DataRequestStatus, DataRequestType } from './dataRequests'
+export type { AccountRequestRole, AccountRequestStatus } from './accountRequests'
 import type { CatalogItem, CatalogStatus, CatalogType } from './catalogs'
 
 export type AppointmentStatus =
@@ -77,6 +84,38 @@ export interface DataRequestInput {
   detail: string
 }
 
+// Solicitud de cuenta del personal (P-12). La contraseña NUNCA se guarda en
+// este tipo ni se muestra en la interfaz: solo viaja al crear la solicitud.
+export interface AccountRequest {
+  id: string
+  docId?: string // ID interno de documento en Payload
+  nombre: string
+  correo: string
+  telefono: string
+  usuario: string
+  rol: AccountRequestRole
+  estado: AccountRequestStatus
+  matricula?: string
+  createdAt: string
+}
+
+export interface AccountRequestInput {
+  nombre: string
+  correo: string
+  telefono: string
+  usuario: string
+  rol: AccountRequestRole
+  contrasena: string
+  matricula: string
+}
+
+// Configuración de la app: correo del encargado de aprobar cuentas
+export interface AppConfig {
+  id: string
+  docId?: string
+  approverEmail: string
+}
+
 export interface SlotInfo {
   id: string
   service: string
@@ -104,6 +143,8 @@ interface Store {
   audit: AuditEntry[]
   dataRequests: DataRequest[]
   catalogItems: CatalogItem[]
+  accountRequests: AccountRequest[]
+  appConfig: AppConfig | null
   loading: boolean
   error: string | null
 }
@@ -173,6 +214,8 @@ let store: Store = {
   audit: [],
   dataRequests: [],
   catalogItems: [],
+  accountRequests: [],
+  appConfig: null,
   loading: false,
   error: null,
 }
@@ -303,6 +346,156 @@ export async function refreshDataRequests(): Promise<void> {
   }
 }
 
+// Solicitudes de cuentas del personal (P-12). La contraseña del documento
+// NO se mapea: nunca se muestra en la interfaz.
+function mapPayloadAccountRequest(doc: any): AccountRequest {
+  return {
+    id: doc.id,
+    docId: doc.id,
+    nombre: doc.nombre || '',
+    correo: doc.correo || '',
+    telefono: doc.telefono || '',
+    usuario: doc.usuario || '',
+    rol: (doc.rol as AccountRequestRole) || 'Recepción',
+    estado: (doc.estado as AccountRequestStatus) || 'pendiente',
+    matricula: doc.matricula || '',
+    createdAt: formatDateTimeLabel(doc.createdAt),
+  }
+}
+
+// Carga las solicitudes de cuentas. Tolerante a que la colección aún no
+// exista en el backend: deja la lista vacía sin romper lo demás.
+export async function refreshAccountRequests(): Promise<void> {
+  try {
+    const res = await payloadFetch<PayloadListResponse<any>>('/account-requests?limit=200&sort=-createdAt')
+    emit({ accountRequests: res.docs.map(mapPayloadAccountRequest) })
+  } catch {
+    emit({ accountRequests: [] })
+  }
+}
+
+// Envía una solicitud de cuenta del personal. Nace en estado 'pendiente'.
+// Se manda sin autenticación porque quien solicita aún no tiene cuenta.
+export async function createAccountRequest(
+  input: AccountRequestInput
+): Promise<{ ok: true; request: AccountRequest } | { ok: false; error: string }> {
+  try {
+    const created = await payloadFetch<{ doc: any }>(
+      '/account-requests',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          nombre: input.nombre.trim(),
+          correo: input.correo.trim(),
+          telefono: input.telefono.trim(),
+          usuario: input.usuario.trim().toLowerCase(),
+          rol: input.rol,
+          estado: 'pendiente',
+          contrasena: input.contrasena,
+          matricula: input.matricula.trim(),
+        }),
+      },
+      true
+    )
+
+    const request = mapPayloadAccountRequest(created.doc || created)
+    await refreshAccountRequests()
+    return { ok: true, request }
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Error al enviar la solicitud al servidor.' }
+  }
+}
+
+// Coordinación o el Administrador atienden una solicitud. Solo se permiten
+// las transiciones pendiente -> aprobada / rechazada. Al aprobar, el backend
+// crea la cuenta del usuario y le avisa por correo.
+export async function changeAccountRequestStatus(
+  request: AccountRequest,
+  status: AccountRequestStatus,
+  actor: Actor
+): Promise<boolean> {
+  if (!canChangeAccountRequestStatus(request.estado, status)) {
+    await logAuditRemote(
+      actor,
+      `Intento de cambio de estado de solicitud de cuenta de "${request.estado}" a "${status}"`,
+      request.usuario,
+      'Rechazado'
+    )
+    await refreshAccountRequests()
+    return false
+  }
+
+  try {
+    const targetId = request.docId || request.id
+    // OJO: el campo en Payload se llama "estado", no "status".
+    await payloadFetch(`/account-requests/${targetId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ estado: status }),
+    })
+    await logAuditRemote(
+      actor,
+      status === 'aprobada'
+        ? `Aprobó la solicitud de cuenta de ${request.usuario} (${request.rol})`
+        : `Rechazó la solicitud de cuenta de ${request.usuario} (${request.rol})`,
+      request.usuario,
+      'Exitoso'
+    )
+    await refreshAccountRequests()
+    return true
+  } catch {
+    return false
+  }
+}
+
+// Lee la configuración de la app (correo del encargado). Tolerante: si no
+// existe el documento, usa el correo por defecto.
+export async function refreshAppConfig(): Promise<void> {
+  try {
+    const res = await payloadFetch<PayloadListResponse<any>>('/app-config?limit=1')
+    const doc = res.docs?.[0]
+    if (doc?.approverEmail) {
+      emit({ appConfig: { id: doc.id, docId: doc.id, approverEmail: doc.approverEmail } })
+    } else {
+      emit({ appConfig: { id: '', approverEmail: DEFAULT_APPROVER_EMAIL } })
+    }
+  } catch {
+    emit({ appConfig: { id: '', approverEmail: DEFAULT_APPROVER_EMAIL } })
+  }
+}
+
+// Correo del encargado que se usa para los avisos (o el de respaldo).
+export function getApproverEmail(): string {
+  return store.appConfig?.approverEmail || DEFAULT_APPROVER_EMAIL
+}
+
+// Coordinación o el Administrador cambian el correo del encargado. Si aún
+// no existe el documento de configuración, se crea.
+export async function updateApproverEmail(email: string, actor: Actor): Promise<boolean> {
+  try {
+    const targetId = store.appConfig?.docId
+    if (targetId) {
+      await payloadFetch(`/app-config/${targetId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ approverEmail: email.trim() }),
+      })
+    } else {
+      await payloadFetch(
+        '/app-config',
+        {
+          method: 'POST',
+          body: JSON.stringify({ approverEmail: email.trim() }),
+        },
+        true
+      )
+    }
+    await logAuditRemote(actor, 'Cambió el correo del encargado de aprobar cuentas', email.trim(), 'Exitoso')
+    await refreshAppConfig()
+    return true
+  } catch {
+    return false
+  }
+}
+
 function mapPayloadCatalogItem(doc: any): CatalogItem {
   return {
     id: doc.id,
@@ -348,6 +541,10 @@ export async function refreshStoreData(): Promise<void> {
   // RF-15: las solicitudes se cargan siempre, aunque la carga principal falle
   // (por ejemplo, si la bitácora no responde), para no dejar sin datos a P-10/P-11
   await refreshDataRequests()
+  // P-12: las solicitudes de cuentas y la configuración también se cargan
+  // siempre, para no dejar sin datos a Coordinación, TI y el Administrador
+  await refreshAccountRequests()
+  await refreshAppConfig()
 }
 
 async function logAuditRemote(
@@ -851,14 +1048,13 @@ export function formatDateLabel(value: string): string {
 }
 
 // ============================================================================
-// SIEMBRA IDEMPOTENTE DE DATOS DEMO EN PAYLOAD CMS (17 usuarios)
+// SIEMBRA IDEMPOTENTE DE DATOS DEMO EN PAYLOAD CMS (14 usuarios demo + equipo)
 // El conflicto del 27 oct 10:30 es como en el original: verificación en la UI,
 // no una cita sembrada (ver handleSelectSlot en P-02/P-03).
+// Los usuarios demo "markus", "alexis" y "oscar" ya no se siembran: ahora son
+// cuentas del equipo (ver TEAM_USERS).
 // ============================================================================
 const DEMO_USERS = [
-  { username: 'markus', rawPass: '1234', name: 'Markus Hernández', role: 'Paciente', id: '202400101' },
-  { username: 'alexis', rawPass: '4567', name: 'Alexis Anaya', role: 'Paciente', id: '202400102' },
-  { username: 'oscar', rawPass: '7890', name: 'Oscar Martínez', role: 'Paciente', id: '202400103' },
   { username: 'ana.torres', rawPass: 'paciente2026', name: 'Ana Torres Ruiz', role: 'Paciente', id: 'MAT-0001' },
   { username: 'luis.perez', rawPass: 'recep2026a', name: 'Luis Pérez', role: 'Recepción' },
   { username: 'marta.gil', rawPass: 'recep2026b', name: 'Marta Gil Olvera', role: 'Recepción' },
@@ -873,6 +1069,17 @@ const DEMO_USERS = [
   { username: 'raul.campos', rawPass: 'ti2026a', name: 'Ing. Raúl Campos', role: 'TI' },
   { username: 'diana.ortega', rawPass: 'ti2026b', name: 'Ing. Diana Ortega', role: 'TI' },
   { username: 'mario.beltran', rawPass: 'ti2026c', name: 'Ing. Mario Beltrán', role: 'TI' },
+]
+
+// Cuentas del equipo (contraseña 1234 para todas) y cuenta del Administrador.
+// El Administrador ve todas las pantallas y puede modificar la configuración.
+const TEAM_USERS = [
+  { username: 'markus', rawPass: '1234', name: 'Markus Hernández', role: 'TI', id: '202435501' },
+  { username: 'alexis', rawPass: '1234', name: 'Alexis Anaya', role: 'Coordinación', id: '202416673' },
+  { username: 'maricruz', rawPass: '1234', name: 'Maricruz Méndez', role: 'Profesional', id: '202448107' },
+  { username: 'mariel', rawPass: '1234', name: 'Mariel Guitierrez', role: 'Recepción', id: '202521522' },
+  { username: 'oscar', rawPass: '1234', name: 'Oscar Martínez', role: 'Paciente', id: '202437683' },
+  { username: 'administrador', rawPass: 'adminMedinex_', name: 'Administrador', role: 'Administrador', id: 'ADMIN-0001' },
 ]
 
 // Valores actuales de P-07, como siembra inicial de la colección CatalogItems
@@ -899,7 +1106,7 @@ const SEED_CATALOG_ITEMS: CatalogItemInput[] = [
 export async function seedDemoDataInPayload(): Promise<string> {
   let createdUsers = 0
 
-  // 1. Sembrar los 17 usuarios de forma idempotente
+  // 1. Sembrar los 14 usuarios demo de forma idempotente
   for (const u of DEMO_USERS) {
     try {
       await payloadFetch(
@@ -923,10 +1130,56 @@ export async function seedDemoDataInPayload(): Promise<string> {
     }
   }
 
+  // 1b. Sembrar las cuentas del equipo y del Administrador (idempotente)
+  for (const u of TEAM_USERS) {
+    try {
+      await payloadFetch(
+        '/users',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            email: usernameToEmail(u.username),
+            username: u.username,
+            name: u.name,
+            role: u.role,
+            matricula: u.id || '',
+            password: u.rawPass,
+          }),
+        },
+        true
+      )
+      createdUsers++
+    } catch {
+      // Ya existe en Payload -> idempotente
+    }
+  }
+
+  // 1c. Sembrar la configuración de la app (correo del encargado) si no existe
+  await seedAppConfigInPayload()
+
   // 2. Sembrar los catálogos de P-07 de forma idempotente
   const createdCatalogItems = await seedCatalogItemsInPayload()
 
   return `Siembra completada (${createdUsers} usuarios nuevos verificados, ${createdCatalogItems} elementos de catálogo nuevos).`
+}
+
+// Crea el documento de configuración con el correo del encargado si aún no
+// existe. Tolerante: si la colección no existe, no rompe la siembra.
+export async function seedAppConfigInPayload(): Promise<void> {
+  try {
+    const res = await payloadFetch<PayloadListResponse<any>>('/app-config?limit=1', {}, true)
+    if ((res.totalDocs ?? res.docs?.length ?? 0) > 0) return
+    await payloadFetch(
+      '/app-config',
+      {
+        method: 'POST',
+        body: JSON.stringify({ approverEmail: DEFAULT_APPROVER_EMAIL }),
+      },
+      true
+    )
+  } catch {
+    // La colección aún no existe en el backend: no se puede sembrar
+  }
 }
 
 export async function seedCatalogItemsInPayload(): Promise<number> {

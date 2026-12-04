@@ -27,6 +27,10 @@ export interface ComposedEmail {
 
 export const MEDINEX_SENDER_NAME = 'MEDINEX — Dirección de Bienestar Universitario'
 
+// Correo del encargado de aprobar cuentas cuando aún no hay AppConfig
+// guardada (respaldo). Se puede cambiar desde P-12.
+export const DEFAULT_APPROVER_EMAIL = 'goldenfreddy349@gmail.com'
+
 // Formato de fecha igual al de la app (p. ej. '2026-12-03' → '3 dic 2026')
 export function formatDateLabelEs(value: string): string {
   const [year, month, day] = value.split('-').map(Number)
@@ -140,6 +144,153 @@ export interface AppointmentDocShape {
   start_time?: string
   end_time?: string
   room?: string
+}
+
+// ============================================================================
+// Solicitudes de cuentas del personal (P-12) — correos de aviso
+// La contraseña NUNCA se incluye en ningún correo.
+// ============================================================================
+
+export interface AccountRequestEmailData {
+  nombre: string
+  correo: string
+  telefono: string
+  usuario: string
+  rol: string
+}
+
+// Aviso al encargado y a Coordinación cuando llega una solicitud nueva.
+export function composeAccountRequestNotice(
+  data: AccountRequestEmailData,
+  to: string
+): ComposedEmail | null {
+  if (!isValidEmail(to)) return null
+
+  const subject = 'MEDINEX: nueva solicitud de cuenta'
+  const textLines = [
+    `Hola,`,
+    '',
+    'Una persona solicitó crear una cuenta de personal en MEDINEX:',
+    '',
+    `Nombre: ${data.nombre}`,
+    `Correo: ${data.correo}`,
+    `Teléfono: ${data.telefono}`,
+    `Usuario: ${data.usuario}`,
+    `Rol solicitado: ${data.rol}`,
+    '',
+    'Revisa la solicitud en la pantalla "Solicitudes de cuentas" (P-12) para aprobarla o rechazarla.',
+    '',
+    'Este es un correo automático, por favor no respondas a este mensaje.',
+    MEDINEX_SENDER_NAME,
+  ]
+  const text = textLines.join('\n')
+
+  const html = [
+    '<div style="font-family:Arial,sans-serif;max-width:480px;color:#222;">',
+    '<h2 style="color:#1d4ed8;margin:0 0 8px;">MEDINEX</h2>',
+    '<p>Una persona solicitó crear una cuenta de personal en MEDINEX:</p>',
+    `<table style="border-collapse:collapse;">`,
+    `<tr><td style="padding:4px 12px 4px 0;color:#555;">Nombre</td><td style="padding:4px 0;"><strong>${data.nombre}</strong></td></tr>`,
+    `<tr><td style="padding:4px 12px 4px 0;color:#555;">Correo</td><td style="padding:4px 0;"><strong>${data.correo}</strong></td></tr>`,
+    `<tr><td style="padding:4px 12px 4px 0;color:#555;">Teléfono</td><td style="padding:4px 0;"><strong>${data.telefono}</strong></td></tr>`,
+    `<tr><td style="padding:4px 12px 4px 0;color:#555;">Usuario</td><td style="padding:4px 0;"><strong>${data.usuario}</strong></td></tr>`,
+    `<tr><td style="padding:4px 12px 4px 0;color:#555;">Rol solicitado</td><td style="padding:4px 0;"><strong>${data.rol}</strong></td></tr>`,
+    `</table>`,
+    '<p>Revisa la solicitud en la pantalla "Solicitudes de cuentas" (P-12) para aprobarla o rechazarla.</p>',
+    '<p style="color:#555;font-size:12px;">Este es un correo automático, por favor no respondas a este mensaje.<br>MEDINEX — Dirección de Bienestar Universitario</p>',
+    '</div>',
+  ].join('')
+
+  return { to: to.trim(), subject, text, html }
+}
+
+// Aviso a quien solicitó la cuenta cuando fue aprobada: ya puede entrar.
+export function composeAccountRequestApproved(
+  data: AccountRequestEmailData,
+  to: string
+): ComposedEmail | null {
+  if (!isValidEmail(to)) return null
+
+  const subject = 'MEDINEX: tu cuenta está activa'
+  const textLines = [
+    `Hola ${data.nombre},`,
+    '',
+    `Tu solicitud para crear una cuenta como ${data.rol} fue aprobada. Tu cuenta ya está activa.`,
+    '',
+    `Usuario: ${data.usuario}`,
+    `Rol: ${data.rol}`,
+    '',
+    'Ya puedes iniciar sesión en MEDINEX con tu usuario y contraseña.',
+    '',
+    'Este es un correo automático, por favor no respondas a este mensaje.',
+    MEDINEX_SENDER_NAME,
+  ]
+  const text = textLines.join('\n')
+
+  const html = [
+    '<div style="font-family:Arial,sans-serif;max-width:480px;color:#222;">',
+    '<h2 style="color:#1d4ed8;margin:0 0 8px;">MEDINEX</h2>',
+    `<p>Hola ${data.nombre},</p>`,
+    `<p>Tu solicitud para crear una cuenta como <strong>${data.rol}</strong> fue aprobada. Tu cuenta ya está activa.</p>`,
+    `<p>Usuario: <strong>${data.usuario}</strong><br>Rol: <strong>${data.rol}</strong></p>`,
+    '<p>Ya puedes iniciar sesión en MEDINEX con tu usuario y contraseña.</p>',
+    '<p style="color:#555;font-size:12px;">Este es un correo automático, por favor no respondas a este mensaje.<br>MEDINEX — Dirección de Bienestar Universitario</p>',
+    '</div>',
+  ].join('')
+
+  return { to: to.trim(), subject, text, html }
+}
+
+// Aviso a quien solicitó la cuenta cuando fue rechazada.
+export function composeAccountRequestRejected(
+  data: AccountRequestEmailData,
+  to: string
+): ComposedEmail | null {
+  if (!isValidEmail(to)) return null
+
+  const subject = 'MEDINEX: tu solicitud de cuenta fue denegada'
+  const textLines = [
+    `Hola ${data.nombre},`,
+    '',
+    `Tu petición para crear una cuenta como ${data.rol} fue denegada.`,
+    '',
+    'Si crees que es un error, comunícate con la Dirección de Bienestar Universitario.',
+    '',
+    'Este es un correo automático, por favor no respondas a este mensaje.',
+    MEDINEX_SENDER_NAME,
+  ]
+  const text = textLines.join('\n')
+
+  const html = [
+    '<div style="font-family:Arial,sans-serif;max-width:480px;color:#222;">',
+    '<h2 style="color:#1d4ed8;margin:0 0 8px;">MEDINEX</h2>',
+    `<p>Hola ${data.nombre},</p>`,
+    `<p>Tu petición para crear una cuenta como <strong>${data.rol}</strong> fue denegada.</p>`,
+    '<p>Si crees que es un error, comunícate con la Dirección de Bienestar Universitario.</p>',
+    '<p style="color:#555;font-size:12px;">Este es un correo automático, por favor no respondas a este mensaje.<br>MEDINEX — Dirección de Bienestar Universitario</p>',
+    '</div>',
+  ].join('')
+
+  return { to: to.trim(), subject, text, html }
+}
+
+// Destinatarios del aviso de solicitud nueva: correos de todos los usuarios
+// con rol Coordinación + el correo del encargado guardado en AppConfig,
+// sin duplicados y solo correos válidos.
+export function resolveAccountRequestRecipients(
+  coordinacionEmails: Array<string | null | undefined>,
+  approverEmail: string | null | undefined
+): string[] {
+  const all = [...coordinacionEmails, approverEmail]
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of all) {
+    const clean = (raw || '').trim().toLowerCase()
+    if (!isValidEmail(clean) || seen.has(clean)) continue
+    seen.add(clean)
+    out.push(clean)
+  }
+  return out
 }
 
 // Decide qué correo toca según el cambio en la cita (o null si no toca
